@@ -3,6 +3,7 @@
 **Audience:** future Claude sessions (and the owner, re-orienting). Read this first, then **`../database/PERSONAL.md`**
 if it exists — who the owner is, their style vocabulary, related private libraries and their Photos conventions live there,
 not in this repo. This repo is code only; keep personal details and data out of it.
+Before changing anything platform-specific (Photos, thumbnails, sandbox, launcher), read `PORTABILITY.md` and add a log entry there.
 
 ## What lives here
 ```
@@ -14,6 +15,7 @@ not in this repo. This repo is code only; keep personal details and data out of 
 │   ├── static/index.html  ← browser/editor UI (vanilla JS, no build, no network)
 │   ├── schema.sql         ← schema for a fresh database (existing ones are upgraded by migrate() in wardrobe.py)
 │   ├── Wardrobe.command   ← double-click: starts the app (inside the wardrobe.sb sandbox) and opens it
+│   ├── PORTABILITY.md     ← macOS-specific dependencies, the plan for Linux, and a cross-platform change log
 │   ├── wardrobe.sb        ← macOS sandbox profile: writes only to the data folder + user temp, network only to localhost
 │   └── test-sandbox.sh    ← run in Terminal to verify the sandbox (allowed vs blocked actions)
 └── database/              ← DATA — a separate git repo (never mix code and data)
