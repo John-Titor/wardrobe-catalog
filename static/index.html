@@ -765,7 +765,9 @@ function wearsSection(wears, base, reload, slots = []) {
   const evDate = id => fmtDate(META.events.find(e => e.id === id)?.start_date);
   const today = () => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };   // local date, not UTC
   const date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: (base.event_id && evDate(base.event_id)) || today() });
-  const ev = select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => { date.value = evDate(e.target.value) || today(); }, "(no event)"),
+  const ev = select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => {   // dated events set the date; undated (recurring) ones leave it for you to fill in
+    const d = evDate(e.target.value);
+    if (d) date.value = d; else if (e.target.value) { date.focus(); date.select(); toast("this event has no date — check the wear's date"); } }, "(no event)"),
     worked = h("input", { placeholder: "what worked" }), failed = h("input", { placeholder: "what failed / broke" });
   let outfitSel = null;
   if (!base.outfit_id) outfitSel = h("input", { placeholder: "outfit id (O…)", style: "width:90px" });
