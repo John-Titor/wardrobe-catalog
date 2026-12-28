@@ -713,7 +713,7 @@ function slotsSection(rec, draw) {
     h("div", { class: "grow" }, h("div", {}, itemLine(s), h("span", { class: "chip", style: "margin-left:6px" }, "from " + s.from_outfit)),
       s.alternates ? h("div", { class: "muted small" }, "Backups: " + s.alternates.split(",").map(i => i + " " + (ITEM_IX[i]?.name || "")).join(", ")) : null,
       partsRow(s, null, true)),
-    h("button", { class: "sm", title: "Swap in a different item for this variant", onclick: async () => { const t = await pickTarget(["item"], `Swap ${s.slot} in this variant`, s.slot);
+    h("button", { class: "sm", title: "Swap in a different item for this variant", onclick: async () => { const t = await pickTarget(["item"], `Swap ${s.slot} in this variant`, s.slot, { groups: true });
       if (t) post({ slot: s.slot, base_slot_id: s.id, item_id: t, required: s.required, alternates: s.alternates }); } }, "⇄ swap"),
     s.item_group ? h("button", { class: "sm", title: `Any piece of ${s.item_group.name} will do in this variant`, onclick: () =>
       post({ slot: s.slot, base_slot_id: s.id, group_id: s.item_group.id, required: s.required, alternates: s.alternates, notes: s.notes }) }, "≈ any") : null,
@@ -739,7 +739,7 @@ function slotsSection(rec, draw) {
       backupsRow(s, upd), partsRow(s, upd),
       h("input", { placeholder: "notes", value: s.notes || "", onchange: e => upd(s.id, { notes: e.target.value }), class: "small", style: "margin-top:4px" })),
     h("label", { class: "small muted", title: "required" }, h("input", { type: "checkbox", checked: !!s.required, onchange: e => upd(s.id, { required: e.target.checked ? 1 : 0 }) }), " req"),
-    h("button", { class: "sm", title: "Choose item", onclick: async () => { const t = await pickTarget(["item"], "Fill " + s.slot, s.slot); if (t) upd(s.id, { item_id: t, want: s.want || null }); } }, "⇄"),
+    h("button", { class: "sm", title: "Choose item", onclick: async () => { const t = await pickTarget(["item"], "Fill " + s.slot, s.slot, { groups: true }); if (t) upd(s.id, { item_id: t, want: s.want || null }); } }, "⇄"),
     h("button", { class: "sm", title: "Fill with any piece of an interchangeable group", onclick: async () => { const g = await pickGroup("Any piece of which group, for " + s.slot + "?"); if (g) upd(s.id, { group_id: g }); } }, "≈"),
     s.item_id || s.group_id ? h("button", { class: "sm", title: "Make it a gap", onclick: () => upd(s.id, { item_id: null, group_id: null, want: s.want || s.item_name || s.group?.name }) }, "○") : null,
     s.origin === "override" ? h("button", { class: "sm", title: "Go back to the base outfit's piece", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "↺ revert")
@@ -748,7 +748,7 @@ function slotsSection(rec, draw) {
   const live = rec.slots.filter(s => s.origin !== "removed").length;
   return section(`Pieces (${live})`, h("div", { class: "list" }, rows,
     h("div", { class: "row" }, h("div", { style: "width:105px" }, slotSel), h("span", { class: "grow muted small" }, "add a slot"),
-      h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], "Add " + slotSel.value, slotSel.value); if (t) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, item_id: t })); } }, "+ item"),
+      h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], "Add " + slotSel.value, slotSel.value, { groups: true }); if (t) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, item_id: t })); } }, "+ item"),
       h("button", { class: "sm", title: "Any piece of an interchangeable group will do", onclick: async () => { const g = await pickGroup("Add " + slotSel.value + ": any piece of which group?"); if (g) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, group_id: g })); } }, "+ group"),
       h("button", { class: "sm", title: "Create a new item for this slot", onclick: async () => {
         const id = await newItem(null, slotSel.value); if (!id) return;
@@ -1041,7 +1041,7 @@ async function viewIssues() {
   const runFix = async (x, f) => {
     if (f.nav) { if (f.filter) Object.assign(IF, f.filter); location.hash = f.nav.slice(1); return; }
     let body = f.body;
-    if (f.pick) { const t = await pickTarget(["item"], `${f.label.replace("…", "")} — ${x.outfit_name || ""} ${f.slot || ""}`, f.slot); if (!t) return; body = { [f.field]: t }; }
+    if (f.pick) { const t = await pickTarget(["item"], `${f.label.replace("…", "")} — ${x.outfit_name || ""} ${f.slot || ""}`, f.slot, { groups: f.path.startsWith("/api/slots/") }); if (!t) return; body = { [f.field]: t }; }
     await api(f.method, f.path, body); toast("fixed: " + f.label.replace("…", "")); renderList(); await loadMeta(); nav();
   };
   renderList = async () => {
@@ -1152,10 +1152,16 @@ function pickTarget(types, title, slot, extra = {}) {
     const search = h("input", { type: "search", placeholder: "search…", oninput: debounce(() => load()) });
     const load = async () => {
       const q = encodeURIComponent(search.value);
+      const sq = search.value.trim().toLowerCase();
+      const groups = type === "item" && extra.groups ? (await api("GET", "/api/groups")).filter(g => !sq || (g.id + " " + g.name + " " + g.members.map(m => m.id + " " + m.name).join(" ")).toLowerCase().includes(sq)) : [];
       const list = type === "item" ? await api("GET", "/api/items?all=1&q=" + q + (extra.part_of ? "&part_of=" + extra.part_of : "")) : type === "outfit" ? await api("GET", "/api/outfits?q=" + q)
         : (await api("GET", "/api/events")).filter(e => e.name.toLowerCase().includes(search.value.toLowerCase()));
-      grid.replaceChildren(...list.map(r => h("div", { class: "card", onclick: () => { closeModal(); resolve(r.id); } }, img(r.hero, r.category || type),
-        h("div", { class: "b" }, h("div", { class: "id" }, r.id), h("div", { class: "t small" }, r.name)))));
+      grid.replaceChildren(...groups.map(g => h("div", { class: "card", title: "Any piece of this interchangeable group will do", onclick: () => { closeModal(); resolve(g.id); } }, img(g.hero, "group"),
+          h("div", { class: "b" }, h("div", { class: "id" }, g.id), h("div", { class: "t small" }, h("span", { class: "chip acc" }, "≈ any of"), " ", g.name),
+            h("div", { class: "muted small" }, g.members.map(m => m.id + (m.default ? "*" : "")).join(" · "))))),
+        ...list.map(r => h("div", { class: "card", onclick: () => { closeModal(); resolve(r.id); } }, img(r.hero, r.category || type),
+        h("div", { class: "b" }, h("div", { class: "id" }, r.id), h("div", { class: "t small" }, r.name),
+          r.group_id && extra.groups ? h("div", { class: "muted small" }, "≈ " + ((META.groups || []).find(g => g.id === r.group_id)?.name || r.group_id)) : null))));
     };
     openModal(h("div", { class: "mbox" }, h("div", { class: "dh" }, h("h2", {}, title), h("button", { onclick: () => { closeModal(); resolve(null); } }, "✕")),
       h("div", { class: "bar" }, types.length > 1 ? select(types, type, e => { type = e.target.value; load(); }, null) : null, search,

@@ -270,7 +270,12 @@ def outfit_delete(c, q, b, oid):
         W.detach_variant(c, v)
     c.execute("DELETE FROM outfit_slots WHERE outfit_id=?", (oid,)); c.execute("DELETE FROM photo_links WHERE target_id=?", (oid,))
     c.execute("UPDATE wears SET outfit_id=NULL WHERE outfit_id=?", (oid,)); c.execute("DELETE FROM outfits WHERE id=?", (oid,)); return {"deleted": oid}
+def as_slot_fill(b):
+    """The pickers return W… or G…: a G… in item_id means 'any of that group'."""
+    if str(b.get("item_id") or "").upper().startswith("G"): b = {**b, "group_id": b["item_id"].upper(), "item_id": None}
+    return b
 def slot_create(c, q, b, oid):
+    b = as_slot_fill(b)
     if not b.get("slot"): raise HTTPError(400, "slot required")
     if b.get("base_slot_id"):   # an override in a variant: replace (item_id/want) or drop (removed=1) one of the base's pieces
         base_ids = {s["id"] for s in W.effective_slots(c, (one(c, "SELECT variant_of FROM outfits WHERE id=?", (oid,)) or {}).get("variant_of") or "")}
@@ -282,6 +287,7 @@ def slot_create(c, q, b, oid):
                                 "group_id": None if b.get("item_id") else b.get("group_id"), "pinned": 1 if b.get("pinned") else 0})
     return outfit_get(c, q, {}, oid)
 def slot_patch(c, q, b, sid):
+    b = as_slot_fill(b)
     if b.get("group_id"): b = {**b, "item_id": None, "with_parts": None, "pinned": 0}   # a group slot names no specific piece
     elif b.get("item_id"): b = {**b, "group_id": None}
     update(c, "outfit_slots", int(sid), b); oid = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()[0]
