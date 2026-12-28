@@ -762,7 +762,10 @@ function wearsSection(wears, base, reload, slots = []) {
   const choosers = gslots.map(s => [s, select(s.group.members.filter(m => m.available).map(m => [m.id, m.id + " " + m.name]), "", null, `${s.slot}: one of ${s.group.name} (not recorded)`)]);
   const wornNames = w => (w.items || "").split(",").filter(x => x.startsWith("G") || gslots.some(s => s.group.members.some(m => m.id === x)))
     .map(x => x.startsWith("G") ? "any " + ((META.groups || []).find(g => g.id === x)?.name || x) : x + " " + (ITEM_IX[x]?.name || "")).join(", ");
-  const ev = select(META.events.map(e => [e.id, e.name]), "", null, "(no event)"), date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: new Date().toISOString().slice(0, 10) }),
+  const evDate = id => fmtDate(META.events.find(e => e.id === id)?.start_date);
+  const today = () => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };   // local date, not UTC
+  const date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: (base.event_id && evDate(base.event_id)) || today() });
+  const ev = select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => { date.value = evDate(e.target.value) || today(); }, "(no event)"),
     worked = h("input", { placeholder: "what worked" }), failed = h("input", { placeholder: "what failed / broke" });
   let outfitSel = null;
   if (!base.outfit_id) outfitSel = h("input", { placeholder: "outfit id (O…)", style: "width:90px" });
