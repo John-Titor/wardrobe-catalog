@@ -150,6 +150,6 @@ on Linux, matters for macOS; **[both]** = shared change.
 
 | Date | Tag | Change / finding | Impact on the other platform | Follow-up |
 |------|-----|------------------|------------------------------|-----------|
-| 2026-12-28 | [mac→linux] | Server sandbox added (`wardrobe.sb`, `Wardrobe.command`, startup probe, `test-sandbox.sh`). Not yet verified on a real Mac. | Linux needs its own launcher + profile with the same contract (writes: data + temp; network: localhost) and the same 10 checks. The probe in `serve.py` is shared. | Inventory #12 |
+| 2026-12-28 | [mac→linux] | Server sandbox added (`wardrobe.sb`, `Wardrobe.command`, startup probe, `test-sandbox.sh`). Verified on macOS 2026-12-28: all 10 `test-sandbox.sh` checks pass. | Linux needs its own launcher + profile with the same contract (writes: data + temp; network: localhost) and the same 10 checks. The probe in `serve.py` is shared. | Inventory #12 |
 | 2026-12-28 | [mac→linux] | Personal defaults moved to `database/settings.json` (`photos.primary_album_prefixes`, `photos.default_open_folders`). | Settings mechanism is shared and already portable; new backend keys go in the same file. | Phase 1 step 5 |
 | 2026-12-27 | [mac→linux] | Every album membership indexed (`photo_albums`, schema v4); album paths use `∕` for `/` inside names. | Folder/digiKam backends must emit the same path form and fill `photo_albums`. | Phase 3 |
