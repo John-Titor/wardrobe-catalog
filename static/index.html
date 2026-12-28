@@ -694,11 +694,10 @@ function slotsSection(rec, draw) {
   const upd = async (sid, patch) => draw(await api("PATCH", "/api/slots/" + sid, patch));
   const post = async body => draw(await api("POST", `/api/outfits/${rec.id}/slots`, body));
   const groupLine = s => { const g = s.group; if (!g) return h("span", { class: "chip bad" }, `group ${s.group_id} was deleted`);
-    const pick = g.members.find(m => m.id === g.pick);
+    const tip = g.members.map(m => m.id + " " + m.name + (m.default ? " (default)" : "") + (m.available ? (m.ready ? "" : ` (${m.condition === "damaged" ? "damaged" : m.status})`) : " (gone)")).join("\n");
     return h("span", {}, h("span", { class: "chip acc", title: "Any piece of this interchangeable group will do" }, "≈ any of"), " ",
-      h("a", { class: "lk", onclick: () => { location.hash = "makers"; } }, g.id + " " + g.name),
-      pick ? h("span", { class: "muted small", style: "margin-left:6px" }, (pick.default ? "usually " : "would use ") + pick.id + " " + pick.name) : h("span", { class: "chip bad", style: "margin-left:6px" }, "none left"),
-      h("div", { class: "muted small" }, g.members.map(m => m.id + " " + m.name + (m.default ? " *" : "") + (m.available ? (m.ready ? "" : ` (${m.condition === "damaged" ? "damaged" : m.status})`) : " (gone)")).join(" · ")));
+      h("a", { class: "lk", title: tip, onclick: () => { location.hash = "makers"; } }, g.name),
+      g.pick ? null : h("span", { class: "chip bad", style: "margin-left:6px" }, "none left"));
   };
   const groupBtns = s => s.item_group ? (s.pinned
       ? h("span", { class: "chip", style: "margin-left:6px;cursor:pointer", title: `Kept as this specific piece even though it's in ${s.item_group.name}. Click to allow any of the group.`, onclick: () => upd(s.id, { pinned: 0 }) }, "this one specifically")
