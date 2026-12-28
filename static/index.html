@@ -1,0 +1,1140 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wardrobe</title>
+<style>
+:root{--bg:#121116;--panel:#1b1a21;--panel2:#24232c;--line:#33313d;--text:#ece9f2;--dim:#9c98aa;--accent:#c58cff;--warn:#ffb648;--bad:#ff6b7d;--ok:#6be0a8;--r:10px}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:14px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0 8px 0 0;letter-spacing:.04em}
+nav{display:flex;gap:2px}nav a{color:var(--dim);text-decoration:none;padding:6px 10px;border-radius:8px}
+nav a.on,nav a:hover{color:var(--text);background:var(--panel2)}
+.sp{flex:1}
+button,.btn{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--accent)}button.pri{background:var(--accent);color:#1a1020;border-color:var(--accent);font-weight:600}
+button.danger{color:var(--bad)}button.sm{padding:2px 7px;font-size:12px}
+input,select,textarea{background:#0e0d12;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 8px;font:inherit;width:100%}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+textarea{min-height:60px;resize:vertical}
+input[type=checkbox]{width:auto}
+#wrap{flex:1;display:flex;min-height:0}
+main{flex:1;overflow:auto;padding:14px 16px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}.bar>*{width:auto}
+.bar input[type=search]{min-width:240px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.card:hover{border-color:var(--accent)}.card.sel{outline:2px solid var(--accent)}
+.thumb{aspect-ratio:3/4;background:#0b0a0e;display:flex;align-items:center;justify-content:center;overflow:hidden;color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.1em}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.card .b{padding:8px 10px}.card .t{font-weight:600;font-size:13px}.id{color:var(--dim);font:11px ui-monospace,Menlo,monospace}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.chip{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);color:var(--dim);border:1px solid var(--line)}
+.chip.warn{color:var(--warn);border-color:#5a4220}.chip.bad{color:var(--bad);border-color:#5a2028}.chip.ok{color:var(--ok);border-color:#1f4a35}.chip.acc{color:var(--accent);border-color:#4b3166}
+aside{width:min(620px,52vw);border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:16px}
+aside.hidden{display:none}
+aside h2{margin:0;font-size:18px;flex:1}
+.dh{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.hero{display:flex;gap:12px;margin-bottom:12px}.hero .thumb{width:150px;border-radius:var(--r);flex:none}
+section{margin:16px 0}section>h3{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:0 0 8px;display:flex;align-items:center;gap:8px}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}.form .full{grid-column:1/-1}
+.form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.05em}
+.form label.miss>span::after{content:" •";color:var(--warn)}
+.form label.miss input,.form label.miss select{border-color:#5a4220}
+.list{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+.row .grow{flex:1;min-width:0}.row .mini{width:44px;height:56px;border-radius:6px;flex:none}
+.row.gap{border-style:dashed;border-color:#5a4220}
+a.lk{color:var(--accent);cursor:pointer;text-decoration:none}a.lk:hover{text-decoration:underline}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
+.ph{position:relative;aspect-ratio:3/4;background:#0b0a0e;border-radius:7px;overflow:hidden;cursor:pointer}
+.ph img{width:100%;height:100%;object-fit:cover;display:block}
+.ph::after{content:"";position:absolute;inset:0;border-radius:7px;border:2px solid transparent;pointer-events:none;z-index:2}
+.ph.sel::after{border-color:var(--accent);box-shadow:inset 0 0 0 1px #000a}
+.ph .ov{position:absolute;inset:auto 0 0 0;display:flex;gap:3px;padding:3px;justify-content:flex-end;background:linear-gradient(transparent,#000a)}
+.ph .badge{position:absolute;top:3px;left:3px;font-size:10px;background:#000b;color:var(--accent);padding:0 4px;border-radius:4px}
+.ph .star{position:absolute;top:3px;right:3px;color:var(--warn)}
+.split{display:flex;gap:14px;min-height:0;height:100%}.side{width:300px;flex:none;overflow:auto;border-right:1px solid var(--line);padding-right:10px}
+.side .it{padding:3px 6px;border-radius:6px;cursor:pointer;color:var(--dim);font-size:13px;display:flex;gap:6px}.side .it:hover,.side .it.on{background:var(--panel2);color:var(--text)}
+.side .it .n{margin-left:auto;font-size:11px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;vertical-align:top}th{color:var(--dim);font-size:11px;text-transform:uppercase}
+td input{padding:3px 6px}
+#modal{position:fixed;inset:0;background:#000b;display:flex;align-items:center;justify-content:center;z-index:20}
+#modal.hidden{display:none}
+.mbox{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;width:min(900px,92vw);max-height:88vh;overflow:auto}
+.mbox h2{margin:0 0 12px;font-size:17px}
+.lb{max-width:94vw;max-height:94vh;display:flex;flex-direction:column;align-items:center;gap:8px}.lb img{max-width:94vw;max-height:84vh;border-radius:8px}
+#ql{position:fixed;inset:0;background:#000d;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:zoom-out}
+#ql.hidden{display:none}#ql img{max-width:94vw;max-height:86vh;border-radius:8px;box-shadow:0 10px 60px #000}
+#ql .cap{color:var(--dim);font-size:13px;max-width:90vw;text-align:center}#ql .nav{position:absolute;top:50%;font-size:40px;color:#fff6;cursor:pointer;padding:20px;user-select:none}
+[data-ql].qlcur{outline:2px solid var(--accent);outline-offset:-2px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);padding:8px 14px;border-radius:99px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:30}
+#toast.show{opacity:1}#toast.err{border-color:var(--bad);color:var(--bad)}
+.muted{color:var(--dim)}.small{font-size:12px}.stars{color:var(--warn)}
+.grp{margin:0 0 22px}.grp>h3{display:flex;align-items:baseline;gap:8px;margin:0 0 10px;padding:12px 2px 6px;border-top:1px solid var(--line);
+  font-size:13px;text-transform:uppercase;letter-spacing:.1em;cursor:pointer;user-select:none}
+.grp:first-child>h3{border-top:none;padding-top:2px}.grp>h3 .n{color:var(--dim);font-weight:400;letter-spacing:0}.grp>h3 .tw{color:var(--dim);width:12px}
+.grp.shut>.grid,.grp.shut>div:not(h3):not(h4){display:none}
+.grp.sub{margin:0 0 14px 14px}.grp.sub>h4{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;padding:4px 2px;font-size:12px;color:var(--text);
+  letter-spacing:.06em;text-transform:none;font-weight:600;cursor:pointer;user-select:none;border-bottom:1px dashed var(--line)}
+.grp.sub>h4 .n{color:var(--dim);font-weight:400}.grp.sub>h4 .tw{color:var(--dim);width:12px}
+.row.inh{background:transparent;border-style:dotted}.row.inh .grow>div:first-child a{opacity:.85}
+.row.gone{background:transparent;border-style:dotted;opacity:.55}.row.gone s{color:var(--dim)}
+.card.var{border-left:3px solid var(--accent)}.card.ret,.row.ret{opacity:.5}.card.ret:hover{opacity:.85}.fam{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:-4px 0 10px}
+.empty{color:var(--dim);padding:30px;text-align:center}
+</style></head>
+<body>
+<header>
+  <h1>WARDROBE</h1>
+  <nav id="nav"></nav>
+  <div class="sp"></div>
+  <span id="counts" class="muted small"></span>
+  <button onclick="quickAdd()">+ Quick add</button>
+</header>
+<div id="wrap"><main id="main"></main><aside id="drawer" class="hidden"></aside></div>
+<div id="modal" class="hidden"></div>
+<div id="toast"></div>
+<div id="ql" class="hidden"></div>
+<script>
+"use strict";
+// ---------- helpers ----------
+const $ = (s, r = document) => r.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag); let val;
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") el.style.cssText = v;
+    else if (k === "value") val = v;
+    else if (k === "checked") el.checked = !!v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  if (val !== undefined) el.value = val;
+  return el;
+}
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(j.error || r.statusText, true); throw new Error(j.error); }
+  return j;
+}
+let toastT;
+function toast(msg, err) { const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : ""); clearTimeout(toastT); toastT = setTimeout(() => t.className = "", err ? 4000 : 1400); }
+const debounce = (f, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => f(...a), ms); }; };
+const opt = (v, label, sel) => h("option", { value: v, selected: sel ? "selected" : null }, label ?? v);
+function select(options, value, onchange, blank = "—") {
+  return h("select", { onchange, value: value ?? "" }, blank !== null ? opt("", blank) : null,
+    options.map(o => Array.isArray(o) ? opt(o[0], o[1]) : opt(o)));
+}
+function img(ref, label) {
+  const d = h("div", { class: "thumb" });
+  const [uuid, crop] = (ref || "").split("|");
+  if (uuid) d.dataset.ql = uuid;
+  if (uuid && crop) {               // cropped thumbnail: CSS background over the chosen area (crop is 3:4 like the tile)
+    const [x, y, w, hh] = crop.split(",").map(Number), pos = (a, s) => s >= 0.999 ? 0 : a / (1 - s) * 100;
+    d.style.cssText = `background:#0b0a0e url(/${w < 0.6 ? "photo" : "thumb"}/${uuid}) no-repeat;background-size:${100 / w}% auto;background-position:${pos(x, w)}% ${pos(y, hh)}%`;
+  } else if (uuid) { const i = h("img", { src: "/thumb/" + uuid, loading: "lazy" }); i.onerror = () => { i.remove(); d.textContent = label || "no preview"; }; d.append(i); }
+  else d.textContent = label || "";
+  return d;
+}
+const fmtDate = s => s ? s.slice(0, 10) : "";
+let META = {};
+async function loadMeta() {
+  META = await api("GET", "/api/meta");
+  if (!ALB_OPEN_SAVED) (META.settings?.photos?.default_open_folders || []).forEach(x => ALB_OPEN.add(x));
+  const az = a => [...a].sort((x, y) => x.localeCompare(y, undefined, { sensitivity: "base" }));
+  for (const k of ["categories", "slots", "event_kinds", "fit_configs"]) META[k] = az(META[k] || []);
+  const c = META.counts; $("#counts").textContent = `${c.items} items · ${c.outfits} outfits · ${c.events} events · ${c.photos} photos`;
+}
+
+// ---------- routing ----------
+const VIEWS = { items: "Items", outfits: "Outfits", events: "Events", photos: "Photos", queue: "Queue", issues: "Issues", makers: "Lists" };
+let VIEW = "items";
+function nav() {
+  const n = META.counts?.issues || 0;
+  $("#nav").replaceChildren(...Object.entries(VIEWS).map(([k, v]) => h("a", { href: "#" + k, class: k === VIEW ? "on" : "" }, v,
+    k === "issues" && n ? h("span", { class: "chip bad", style: "margin-left:5px;padding:0 6px" }, n) : null)));
+}
+async function route() {
+  const [v, id] = (location.hash.slice(1) || "items").split(":");
+  if (v !== VIEW || !$("#main").childElementCount) { VIEW = VIEWS[v] ? v : "items"; nav(); await render(); }
+  if (id) openRecord(id); else closeDrawer(true);
+}
+window.addEventListener("hashchange", route);
+async function render() { const f = { items: viewItems, outfits: viewOutfits, events: viewEvents, photos: viewPhotos, queue: viewQueue, issues: viewIssues, makers: viewMakers }[VIEW]; await f(); }
+function go(id) { location.hash = VIEW + ":" + id; }
+function openRecord(id) {
+  if (id[0] === "W") return openItem(id); if (id[0] === "O") return openOutfit(id); if (id[0] === "E") return openEvent(id);
+}
+function closeDrawer(silent) { $("#drawer").className = "hidden"; $("#drawer").replaceChildren(); if (!silent && location.hash.includes(":")) history.replaceState(null, "", "#" + VIEW); }
+document.addEventListener("keydown", e => { if (e.key === "Escape") { if (!$("#modal").classList.contains("hidden")) closeModal(); else closeDrawer(); } });
+const refreshList = debounce(async () => { if (["items", "outfits", "events", "queue", "issues"].includes(VIEW)) renderList(); await loadMeta(); nav(); }, 400);
+let renderList = () => {};
+
+// ---------- items ----------
+const IF = { q: "", category: "", status: "", review: false, maker: "", all: false };
+const SHUT = new Set();
+const GROUP_BY = { none: "No grouping", category: "Category", subcategory: "Subcategory", maker: "Maker", status: "Status", condition: "Condition",
+  material: "Material", colour: "Main colour", storage: "Storage location", usage: "Outfit use", family: "Item family (parts)", review: "Review flag" };
+const SORT_BY = { id: "ID", name: "Name", newest: "Newest first", updated: "Recently updated", used: "Most used" };
+let G1 = "category", G2 = "none", SORT = "id";
+try {
+  const g = JSON.parse(localStorage.getItem("wardrobe.itemGroups") || "null");
+  if (g) ({ g1: G1 = "category", g2: G2 = "none", sort: SORT = "id" } = g);
+  else if (localStorage.getItem("wardrobe.group") === "0") G1 = "none";      // older on/off setting
+  JSON.parse(localStorage.getItem("wardrobe.shut") || "[]").forEach(x => SHUT.add(x));
+} catch (e) {}
+const saveGroupPrefs = () => { try { localStorage.setItem("wardrobe.itemGroups", JSON.stringify({ g1: G1, g2: G2, sort: SORT })); localStorage.setItem("wardrobe.shut", JSON.stringify([...SHUT])); } catch (e) {} };
+let ITEMS_BY_ID = {};
+function groupOf(it, k) {             // → [sortKey, label]
+  const none = l => ["\uffff" + l, l];
+  switch (k) {
+    case "category": return it.category ? [it.category, it.category] : none("(uncategorised)");
+    case "subcategory": return it.subcategory ? [it.subcategory.toLowerCase(), it.subcategory] : none("(no subcategory)");
+    case "maker": { const m = META.makers.find(x => x.id === it.maker_id);
+      if (it.maker_id) return [(m?.name || it.maker_id).toLowerCase(), m?.name || it.maker_id];
+      return it.maker_note ? ["\ufffe", "(unknown / one-off)"] : none("(no maker)"); }
+    case "status": { const i = META.statuses.indexOf(it.status); return [String(i < 0 ? 99 : i).padStart(2, "0"), it.status || "unknown"]; }
+    case "condition": { const i = META.conditions.indexOf(it.condition); return it.condition ? [String(i).padStart(2, "0"), it.condition] : none("(condition not set)"); }
+    case "material": return it.material ? [it.material.toLowerCase(), it.material] : none("(material not set)");
+    case "colour": { const c = (it.colours || "").split(/[,/]| and /)[0].trim().toLowerCase(); return c ? [c, c] : none("(colour not set)"); }
+    case "storage": return it.storage_location ? [it.storage_location.toLowerCase(), it.storage_location] : none("(storage not set)");
+    case "usage": return it.n_outfits ? ["0", "In outfits"] : ["1", "Not in any outfit"];
+    case "family": { const head = it.part_of || (it.n_parts ? it.id : null); if (!head) return none("(standalone items)");
+      const hd = ITEMS_BY_ID[head]; return [head.slice(1).padStart(5, "0"), `${head} ${hd ? hd.name : ""} + parts`]; }
+    case "review": return it.needs_review ? ["0", "Needs review"] : ["1", "Confirmed"];
+  }
+  return ["", ""];
+}
+const sorter = {
+  id: (a, b) => parseInt(a.id.slice(1)) - parseInt(b.id.slice(1)),
+  name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
+  newest: (a, b) => (b.created_at || "").localeCompare(a.created_at || "") || sorter.id(b, a),
+  updated: (a, b) => (b.updated_at || "").localeCompare(a.updated_at || "") || sorter.id(b, a),
+  used: (a, b) => (b.n_outfits || 0) - (a.n_outfits || 0) || sorter.id(a, b),
+};
+function groupItems(items, k) {        // → [[label, items], ...] in a sensible order
+  if (k === "none") return [[null, items]];
+  const m = new Map();
+  for (const it of items) { const [sk, label] = groupOf(it, k); if (!m.has(sk)) m.set(sk, [label, []]); m.get(sk)[1].push(it); }
+  const rank = k => k.startsWith("\uffff") ? 2 : k.startsWith("\ufffe") ? 1 : 0;   // "(not set)" groups last, "(unknown / one-off)" just before
+  return [...m.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0], undefined, { numeric: true })).map(([, v]) => v);
+}
+function foldable(key, label, n, body, level) {
+  const g = h("div", { class: (level ? "grp sub" : "grp") + (SHUT.has(key) ? " shut" : ""), "data-key": key });
+  g.append(h(level ? "h4" : "h3", { title: "click to fold / unfold", onclick: () => { g.classList.toggle("shut"); g.classList.contains("shut") ? SHUT.add(key) : SHUT.delete(key); saveGroupPrefs();
+      g.querySelector(".tw").textContent = g.classList.contains("shut") ? "▸" : "▾"; } },
+    h("span", { class: "tw" }, SHUT.has(key) ? "▸" : "▾"), label, h("span", { class: "n" }, n)), body);
+  return g;
+}
+async function viewItems() {
+  const grid = h("div", { class: "groups" }), count = h("span", { class: "muted small" });
+  const qs = () => new URLSearchParams(Object.entries(IF).filter(([k, v]) => v).map(([k, v]) => [k, v === true ? 1 : v]));
+  renderList = async () => {
+    const items = await api("GET", "/api/items?" + qs());
+    ITEMS_BY_ID = Object.fromEntries(items.map(i => [i.id, i]));
+    if (G1 === "family" || G2 === "family") Object.assign(ITEMS_BY_ID, Object.fromEntries((await api("GET", "/api/items?all=1")).map(i => [i.id, i])), ITEMS_BY_ID);
+    items.sort(sorter[SORT] || sorter.id);
+    if (G1 === "family" || G2 === "family") items.sort((a, b) => (a.part_of ? 1 : 0) - (b.part_of ? 1 : 0));   // the base item first, then its parts
+    count.textContent = items.length + " shown";
+    if (!items.length) return grid.replaceChildren(h("div", { class: "empty" }, "Nothing matches."));
+    // second level = the leading sort key inside each group (no extra headers); stable sort keeps the chosen sort within ties
+    if (G2 !== "none" && G2 !== G1) { const key = it => groupOf(it, G2)[0], rank = k => k.startsWith("\uffff") ? 2 : k.startsWith("\ufffe") ? 1 : 0;
+      items.sort((a, b) => rank(key(a)) - rank(key(b)) || key(a).localeCompare(key(b), undefined, { numeric: true })); }
+    const cards = list => h("div", { class: "grid" }, list.map(itemCard));
+    grid.replaceChildren(...groupItems(items, G1).map(([l1, list1]) => l1 === null ? cards(list1) : foldable(`${G1}:${l1}`, l1, list1.length, cards(list1), 0)));
+  };
+  const opts = o => Object.entries(o);
+  $("#main").replaceChildren(
+    h("div", { class: "bar" },
+      h("input", { type: "search", placeholder: "Search name, tags, colours, maker, notes…", value: IF.q, oninput: debounce(e => { IF.q = e.target.value; renderList(); }) }),
+      select([...META.categories, "(none)"], IF.category, e => { IF.category = e.target.value; renderList(); }, "All categories"),
+      select(META.statuses, IF.status, e => { IF.status = e.target.value; renderList(); }, "Active (not passed on/retired)"),
+      select(META.makers.map(m => [m.id, m.name]), IF.maker, e => { IF.maker = e.target.value; renderList(); }, "All makers"),
+      h("label", { class: "small" }, h("input", { type: "checkbox", checked: IF.review, onchange: e => { IF.review = e.target.checked; renderList(); } }), " needs review"),
+      h("label", { class: "small" }, h("input", { type: "checkbox", checked: IF.all, onchange: e => { IF.all = e.target.checked; renderList(); } }), " include retired/sold"),
+      count),
+    h("div", { class: "bar", style: "margin-top:-4px" },
+      h("span", { class: "muted small" }, "Group by"), select(opts(GROUP_BY), G1, e => { G1 = e.target.value; saveGroupPrefs(); renderList(); }, null),
+      h("span", { class: "muted small", title: "Order items inside each group by this first, then by the sort below" }, "then order by"), select(opts(GROUP_BY).map(([k, v]) => [k, k === "none" ? "—" : v]), G2, e => { G2 = e.target.value; saveGroupPrefs(); renderList(); }, null),
+      h("span", { class: "muted small" }, "sort"), select(opts(SORT_BY), SORT, e => { SORT = e.target.value; saveGroupPrefs(); renderList(); }, null),
+      h("button", { class: "sm", title: "Fold or unfold every group", onclick: () => {
+        const all = [...grid.querySelectorAll(".grp")], open = all.some(g => !g.classList.contains("shut"));
+        all.forEach(g => { g.classList.toggle("shut", open); g.querySelector(".tw").textContent = open ? "▸" : "▾"; open ? SHUT.add(g.dataset.key) : SHUT.delete(g.dataset.key); });
+        saveGroupPrefs(); } }, "fold all")),
+    grid);
+  await renderList();
+}
+function itemCard(it) {
+  const miss = it.missing ? it.missing.split(" ").length : 0;
+  return h("div", { class: "card", onclick: () => go(it.id) },
+    img(it.hero, it.category || "item"),
+    h("div", { class: "b" }, h("div", { class: "id" }, it.id), h("div", { class: "t" }, it.name),
+      h("div", { class: "chips" },
+        it.category && h("span", { class: "chip" }, it.category),
+        it.maker_id && h("span", { class: "chip acc", title: it.maker_id }, META.makers.find(m => m.id === it.maker_id)?.name || it.maker_id),
+        !it.maker_id && it.maker_note ? h("span", { class: "chip", style: "font-style:italic", title: "maker note" }, it.maker_note === "unknown" ? "maker unknown" : it.maker_note) : null,
+        it.status !== "owned" && h("span", { class: "chip " + (["retired", "sold", "gifted", "lost"].includes(it.status) ? "bad" : "warn") }, it.status),
+        ["retired", "passed on"].includes(it.condition) && it.status === "owned" ? h("span", { class: "chip bad" }, it.condition) : null,
+        it.condition === "damaged" && h("span", { class: "chip bad" }, "damaged"),
+        it.needs_review ? h("span", { class: "chip warn" }, "review") : null,
+        it.n_outfits ? h("span", { class: "chip ok" }, it.n_outfits + " outfit" + (it.n_outfits > 1 ? "s" : "")) : null,
+        it.n_parts ? h("span", { class: "chip acc", title: "has parts / attachments" }, "+" + it.n_parts + " part" + (it.n_parts > 1 ? "s" : "")) : null,
+        it.part_of ? h("span", { class: "chip acc", title: "part of another item" }, "part of " + it.part_of + (it.part_role ? " · " + it.part_role : "")) : null,
+        miss ? h("span", { class: "chip", title: it.missing }, miss + " missing") : null)));
+}
+const MISS_KEYS = { category: "category", maker_id: "maker", colours: "colours", material: "material", condition: "condition", storage_location: "storage", weight_g: "weight", packed_volume_l: "packed_size", packed_dims_cm: "packed_size", fragility: "fragility" };
+function fieldEl(rec, k, label, type, save, opts = {}) {
+  let input; const v = rec[k];
+  const onchange = e => { let x = e.target.type === "checkbox" ? (e.target.checked ? 1 : 0) : e.target.value; if (type === "num" && x !== "") x = Number(x); save({ [k]: x }); };
+  if (type === "select") input = select(opts.options, v, onchange, opts.blank ?? "—");
+  else if (type === "textarea") input = h("textarea", { onchange, value: v ?? "" });
+  else if (type === "check") input = h("input", { type: "checkbox", checked: !!v, onchange });
+  else if (type === "combo") { const id = "dl-" + k; input = h("span", {}, h("input", { list: id, onchange, value: v ?? "" }), h("datalist", { id }, (opts.options || []).map(o => opt(o)))); }
+  else input = h("input", { type: type === "num" ? "number" : type === "date" ? "text" : "text", step: "any", placeholder: opts.ph || "", onchange, value: v ?? "" });
+  const missing = rec.missing && MISS_KEYS[k] && rec.missing.split(" ").includes(MISS_KEYS[k]);
+  return h("label", { class: (opts.full ? "full " : "") + (missing ? "miss" : "") }, h("span", {}, label), input);
+}
+async function openItem(id) {
+  const [it] = await Promise.all([api("GET", "/api/items/" + id), loadItemIndex()]);
+  const save = async patch => { const r = await api("PATCH", "/api/items/" + id, patch); toast("saved"); refreshList(); if (["category", "needs_review", "status", "condition", "maker_id", "maker_note", "part_of", "part_role"].some(k => k in patch)) drawItem(r); else Object.assign(it, r);
+    if (GONE_KINDS.includes(patch.status) || ["retired", "passed on"].includes(patch.condition)) afterGone(id); };
+  const drawItem = rec => {
+    const F = (k, l, t = "text", o) => fieldEl(rec, k, l, t, save, o);
+    const d = $("#drawer"); d.className = "";
+    d.replaceChildren(
+      h("div", { class: "dh" }, h("span", { class: "id" }, rec.id), h("h2", {}, rec.name),
+        rec.needs_review ? h("button", { class: "pri", onclick: () => save({ needs_review: 0 }) }, "✓ Confirm") : null,
+        h("button", { onclick: () => closeDrawer() }, "✕")),
+      h("div", { class: "hero" }, img(rec.hero, rec.category || "no photo"),
+        h("div", { class: "grow small" },
+          rec.needs_review ? h("p", { class: "chip warn" }, "Machine-seeded guess — check and confirm") : null,
+          rec.missing ? h("p", { class: "muted" }, "Missing: ", rec.missing.replaceAll(" ", ", ")) : h("p", { class: "chip ok" }, "Complete"),
+          h("p", {}, rec.outfits.length ? rec.outfits.map(o => h("div", {}, h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id + " " + o.name), h("span", { class: "muted" }, " · " + o.slot + ({ backup: " (backup)", part: " (fitted part)" }[o.use] || "") + (o.inherited ? " · inherited" : "")))) : h("span", { class: "muted" }, "Not in any outfit")))),
+      section("Basics", h("div", { class: "form" },
+        F("name", "Name", "text", { full: 1 }),
+        F("category", "Category", "select", { options: META.categories }), F("subcategory", "Subcategory"),
+        F("status", "Status", "select", { options: META.statuses, blank: null }), makerField(rec, save),
+        partOfField(rec, save), rec.part_of ? F("part_role", "Part role", "combo", { options: META.part_roles }) : null,
+        F("maker_ref", "Order / ref"), F("tags", "Tags (comma)"))),
+      section("Material & fit", h("div", { class: "form" },
+        F("colours", "Colours"), F("material", "Material", "combo", { options: ["enamel", "fabric", "latex", "leather", "mixed", "PU", "PVC", "resin", "silicone"] }),
+        F("gauge_mm", "Gauge (mm)", "num"), F("finish", "Finish", "combo", { options: ["chlorinated", "matte", "metallic", "pearl", "translucent", "unchlorinated"] }),
+        F("fit_config", "Fit config (body composite)", "combo", { options: META.fit_configs }), F("size_notes", "Size notes"))),
+      section("Care & logistics", h("div", { class: "form" },
+        F("condition", "Condition", "select", { options: META.conditions }), F("storage_location", "Storage location"),
+        F("weight_g", "Weight (g)", "num"), F("packed_volume_l", "Packed volume (L)", "num"),
+        F("packed_dims_cm", "Packed dims (cm)", "text", { ph: "40×30×10" }), F("fragility", "Fragility 1 robust – 5 fragile", "select", { options: ["1", "2", "3", "4", "5"] }),
+        F("dressing_needs", "Dressing needs", "text", { full: 1 }), F("care_notes", "Care notes", "textarea", { full: 1 }))),
+      section("Acquisition & Photos refs", h("div", { class: "form" },
+        F("acquired_date", "Acquired", "date", { ph: "YYYY-MM-DD" }), h("div", { class: "form", style: "grid-template-columns:2fr 1fr;gap:6px" }, F("price", "Price", "num"), F("currency", "Cur.")),
+        F("photos_album", "Photos album"), F("photos_keyword", "Photos keyword"),
+        F("notes", "Notes", "textarea", { full: 1 }))),
+      section("Extra attributes", attrsEditor(rec.attrs, a => save({ attrs: a }))),
+      photosSection(rec, "item", () => openItem(id)),
+      partsSection(rec, () => openItem(id)),
+      historySection(rec, () => openItem(id)),
+      h("div", { class: "bar", style: "margin-top:24px" },
+        h("button", { onclick: () => mergeInto(rec, drawItem) }, "⇣ Merge a duplicate into this…"),
+        h("button", { class: "danger", onclick: async () => {
+        if (!confirm(`Delete ${rec.id} "${rec.name}"? Outfit slots it fills become gaps. Prefer status=retired/sold to keep history.`)) return;
+        await api("DELETE", "/api/items/" + id); toast("deleted"); closeDrawer(); refreshList(); } }, "Delete record")));
+  };
+  drawItem(it);
+}
+function makerField(rec, save) {
+  const noted = !rec.maker_id && rec.maker_note;
+  const opts = [...META.makers.map(m => [m.id, m.name]),
+    ...(noted && rec.maker_note !== "unknown" ? [["__note__", "✎ " + rec.maker_note]] : []),
+    ["__unknown__", "(unknown maker)"], ["__oneoff__", "One-off / not a listed maker…"], ["__new__", "+ New maker…"]];
+  const cur = rec.maker_id || (noted ? (rec.maker_note === "unknown" ? "__unknown__" : "__note__") : "");
+  const sel = select(opts, cur, async e => {
+    const v = e.target.value;
+    if (v === "__note__") return;
+    if (v === "__unknown__") return save({ maker_id: null, maker_note: "unknown" });
+    if (v === "__oneoff__") {
+      e.target.value = cur;
+      const note = (prompt("Who / where is it from? (e.g. \"Etsy one-off\", \"market stall\")", noted && rec.maker_note !== "unknown" ? rec.maker_note : "one-off") || "").trim();
+      if (note) save({ maker_id: null, maker_note: note }); return;
+    }
+    if (v !== "__new__") return save({ maker_id: v || null, maker_note: null });
+    e.target.value = cur;
+    const name = (prompt("New maker name") || "").trim(); if (!name) return;
+    const existing = META.makers.find(m => m.name.toLowerCase() === name.toLowerCase());
+    let id = existing?.id;
+    if (!id) {
+      const specialty = prompt(`What does ${name} make? (optional)`) || "";
+      id = (await api("POST", "/api/makers", { name, specialty })).id;
+      await loadMeta(); toast("added maker " + name);
+    } else toast(`${existing.name} already exists — using it`);
+    save({ maker_id: id, maker_note: null });
+  });
+  const missing = rec.missing && rec.missing.split(" ").includes("maker");
+  return h("label", { class: missing ? "miss" : "" }, h("span", {}, "Maker"), sel);
+}
+async function mergeInto(rec, redraw) {
+  const src = await pickTarget(["item"], `Merge which duplicate into ${rec.id} ${rec.name}?`);
+  if (!src) return;
+  if (src === rec.id) return toast("pick a different item", true);
+  const s = await api("GET", "/api/items/" + src);
+  const skip = ["id", "created_at", "updated_at", "needs_review", "attrs", "missing", "history", "outfits", "photos", "hero"];
+  const fill = Object.keys(s).filter(k => !skip.includes(k) && s[k] != null && s[k] !== "" && (rec[k] == null || rec[k] === ""));
+  const newAttrs = Object.keys(s.attrs || {}).filter(k => !(k in (rec.attrs || {})));
+  const msg = [`Merge ${s.id} "${s.name}" into ${rec.id} "${rec.name}"?`, "",
+    fill.length ? "Fills empty fields: " + fill.join(", ") : "No empty fields to fill.",
+    newAttrs.length ? "Adds attributes: " + newAttrs.join(", ") : null,
+    `Moves ${s.photos.length} photo(s), ${s.history.length} history entr${s.history.length === 1 ? "y" : "ies"} and ${s.outfits.length} outfit reference(s).`,
+    `${rec.id}'s own values are kept where both have one. ${s.id} is then deleted.`].filter(x => x != null).join("\n");
+  if (!confirm(msg)) return;
+  const r = await api("POST", `/api/items/${rec.id}/merge`, { source: src });
+  toast(`merged ${src} → ${rec.id}` + (r.filled.length ? ` (+${r.filled.length} fields)` : "")); refreshList(); await loadMeta(); redraw(r.item);
+}
+function partOfField(rec, save) {
+  return h("label", { class: "full" }, h("span", {}, "Part of (this is an attachment / faceplate / etc. of another item)"),
+    h("div", { style: "display:flex;gap:6px;align-items:center" },
+      rec.parent ? h("span", { class: "chip", style: "display:inline-flex;align-items:center;gap:4px;padding:1px 6px 1px 1px" },
+        h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(rec.parent.hero, "")),
+        h("a", { class: "lk", onclick: () => { location.hash = "items:" + rec.parent.id; } }, rec.parent.id + " " + rec.parent.name)) : h("span", { class: "muted small" }, "— standalone item"),
+      h("button", { class: "sm", onclick: async e => { e.preventDefault(); const t = await pickTarget(["item"], `${rec.name} is a part of…`); if (t) save({ part_of: t, part_role: rec.part_role || guessRole(rec) }); } }, rec.parent ? "change…" : "set…"),
+      rec.parent ? h("button", { class: "sm", onclick: e => { e.preventDefault(); save({ part_of: null, part_role: null }); } }, "✕ standalone") : null));
+}
+const guessRole = r => ({ faceplate: "faceplate", attachment: "attachment", wig: "wig", eyes: "eyes", ears: "ears", case: "case" }[r.category] || "attachment");
+function partsSection(rec, reload) {
+  const setPart = async (child, patch) => { await api("PATCH", "/api/items/" + child, patch); toast("saved"); reload(); refreshList(); };
+  return section(`Parts & attachments (${rec.parts.length})`,
+    h("div", { class: "muted small", style: "margin:-4px 0 8px" }, "Alternate faceplates, attachments, wigs, eyes… that belong to this item. Outfits can say which parts are fitted."),
+    h("div", { class: "list" }, rec.parts.map(k => { const gone = GONE_KINDS.includes(k.status) || ["retired", "passed on"].includes(k.condition);
+      return h("div", { class: "row" + (gone ? " ret" : ""), style: "align-items:flex-start" }, h("div", { class: "mini" }, img(k.hero, k.category || "")),
+      h("div", { class: "grow", style: "display:flex;flex-direction:column;gap:5px" },
+        h("div", { style: "overflow-wrap:anywhere" }, h("a", { class: "lk", onclick: () => { location.hash = "items:" + k.id; } }, k.id + " " + k.name),
+          k.status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, k.status) : null),
+        h("div", { style: "display:flex;gap:6px;align-items:center;flex-wrap:wrap" },
+          h("input", { list: "dl-roles", value: k.part_role || "", placeholder: "role", style: "width:150px;flex:none", onchange: e => setPart(k.id, { part_role: e.target.value }) }),
+          gone
+            ? h("button", { class: "sm", title: "It's back / found — make it available again", onclick: async () => {
+                await api("PATCH", "/api/items/" + k.id, { status: "owned", condition: null });
+                await api("POST", `/api/items/${k.id}/events`, { kind: "note", detail: "restored (was " + (k.condition || k.status) + ")" }); toast("restored " + k.id); reload(); refreshList(); } }, "↺ restore")
+            : h("span", { style: "width:auto;flex:none" }, select([["lost", "lost"], ["sold", "sold (passed on)"], ["gifted", "gifted (passed on)"], ["retired", "retired / discarded"]], "", async e => {
+                const kind = e.target.value; if (!kind) return;
+                await api("POST", `/api/items/${k.id}/events`, { kind, detail: "marked from " + rec.id }); toast(`${k.id} marked ${kind}`); reload(); refreshList(); afterGone(k.id); }, "mark…")),
+          h("button", { class: "sm", title: "Make it a standalone item again", onclick: () => setPart(k.id, { part_of: null, part_role: null }) }, "detach")))); }),
+      h("datalist", { id: "dl-roles" }, META.part_roles.map(r => opt(r))),
+      h("div", { class: "row" }, h("span", { class: "grow muted small" }, "add a part"),
+        h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], `Add a part to ${rec.name}`); if (!t) return;
+          if (t === rec.id) return toast("can't be its own part", true); const it = ITEM_IX[t]; setPart(t, { part_of: rec.id, part_role: it ? guessRole(it) : "attachment" }); } }, "+ existing item"),
+        h("button", { class: "sm", onclick: async () => { const name = prompt(`New part for ${rec.name} (e.g. "${rec.name} — faceplate B")`); if (!name) return;
+          const role = prompt("Role (faceplate, attachment, wig, eyes, ears, …)", "faceplate") || "attachment";
+          const [it] = await api("POST", "/api/items", { names: [name], fields: { part_of: rec.id, part_role: role, category: role === "faceplate" ? "faceplate" : rec.category || null } });
+          toast("created " + it.id); reload(); refreshList(); } }, "+ new part"))));
+}
+const GONE_KINDS = ["lost", "sold", "gifted", "retired"];
+async function setOutfitRetired(o, retire) {
+  const v = await api("GET", "/api/outfits/" + o.id);
+  const act = v.variants.filter(x => x.status !== "retired");
+  if (retire && !confirm(`Retire ${o.id} ${o.name}?` + (act.length ? `\n\nIts ${act.length} active variant(s) keep working and keep inheriting its pieces.` : "") + "\n\nRetired outfits are hidden from the grid and skipped by Issues; you can restore it any time.")) return false;
+  await api("PATCH", "/api/outfits/" + o.id, { status: retire ? "retired" : (prompt("Restore with status", "complete") || "complete") });
+  toast(retire ? "retired " + o.id : "restored " + o.id); refreshList(); return true;
+}
+async function afterGone(itemId) {           // a piece just went away: show the active looks that depend on it
+  const it = await api("GET", "/api/items/" + itemId);
+  const uses = it.active_uses || [];
+  if (!uses.length) return;
+  const byOutfit = {}; for (const u of uses) (byOutfit[u.id] ||= { ...u, how: [] }).how.push(u.slot + ({ backup: " (backup)", part: " (fitted part)" }[u.use] || "") + (u.inherited ? " · inherited" : ""));
+  const list = h("div", { class: "list" });
+  const draw = () => list.replaceChildren(...Object.values(byOutfit).map(o => h("div", { class: "row" + (o.done ? " ret" : "") },
+    h("div", { class: "grow" }, h("a", { class: "lk", onclick: () => { closeModal(); location.hash = "outfits:" + o.id; } }, o.id + " " + o.name),
+      h("div", { class: "small muted" }, o.how.join(", "))),
+    o.done ? h("span", { class: "chip" }, o.done) : [
+      h("button", { class: "sm", onclick: async () => { if (await setOutfitRetired(o, true)) { o.done = "retired"; draw(); } } }, "Retire outfit"),
+      h("button", { class: "sm", onclick: () => { closeModal(); location.hash = "outfits:" + o.id; } }, "Open")])));
+  draw();
+  openModal(h("div", { class: "mbox", style: "width:min(640px,92vw)" },
+    h("h2", {}, `${it.id} ${it.name} is ${it.condition && ["retired", "passed on"].includes(it.condition) ? it.condition : it.status}`),
+    h("div", { class: "muted small", style: "margin-bottom:10px" }, `It's still used by ${Object.keys(byOutfit).length} active outfit(s). Retire the ones that can't be worn without it, or open one to swap in something else.`),
+    list, h("div", { class: "bar", style: "margin-top:12px" }, h("span", { class: "sp" }),
+      h("button", { onclick: () => { closeModal(); location.hash = "issues"; } }, "Open Issues"), h("button", { class: "pri", onclick: closeModal }, "Done"))));
+}
+function section(title, ...kids) { return h("section", {}, h("h3", {}, title), ...kids); }
+function attrsEditor(attrs, save) {
+  const box = h("div", { class: "list" }); const cur = { ...(attrs || {}) };
+  const commit = () => save(Object.fromEntries(Object.entries(cur).filter(([k]) => k)));
+  const drawRows = () => box.replaceChildren(...Object.entries(cur).map(([k, v]) => h("div", { class: "row" },
+    h("input", { value: k, style: "width:35%", onchange: e => { const nv = cur[k]; delete cur[k]; cur[e.target.value] = nv; commit(); drawRows(); } }),
+    h("input", { class: "grow", value: typeof v === "string" ? v : JSON.stringify(v), onchange: e => { cur[k] = e.target.value; commit(); } }),
+    h("button", { class: "sm", onclick: () => { delete cur[k]; commit(); drawRows(); } }, "✕"))),
+    h("button", { class: "sm", style: "align-self:flex-start", onclick: () => { const k = prompt("Attribute name (e.g. character, eye_type, case_dims)"); if (k) { cur[k] = ""; drawRows(); } } }, "+ attribute"));
+  drawRows(); return box;
+}
+function photosSection(rec, ttype, reload) {
+  const done = () => { reload(); refreshList(); };
+  const sel = new Set(); let selecting = false, last = -1;
+  const g = h("div", { class: "pgrid" }), bar = h("div", { class: "chips", style: "align-items:center;margin:0 0 8px" });
+  const tiles = rec.photos.map((p, i) => h("div", { class: "ph", "data-ql": p.uuid, "data-u": p.uuid, title: [fmtDate(p.taken), (p.album || "").replaceAll("\u2215", "/")].filter(Boolean).join(" · "),
+      onclick: e => {
+        if (!selecting) return lightbox(p);
+        if (e.shiftKey && last >= 0) { const [x, y] = [Math.min(last, i), Math.max(last, i)]; for (let j = x; j <= y; j++) sel.add(rec.photos[j].uuid); }
+        else sel.has(p.uuid) ? sel.delete(p.uuid) : sel.add(p.uuid);
+        last = i; drawSel(); } },
+    h("img", { src: "/thumb/" + p.uuid, loading: "lazy" }),
+    p.role === "hero" ? h("span", { class: "star" }, "★") : null,
+    p.crop ? h("span", { class: "badge" }, "✂ cropped") : null,
+    h("div", { class: "ov" },
+      h("button", { class: "sm", title: "Crop as thumbnail", onclick: e => { e.stopPropagation(); cropper(rec.id, p, done); } }, "✂"),
+      h("button", { class: "sm", title: "Make hero", onclick: async e => { e.stopPropagation(); await api("POST", "/api/links", { target: rec.id, uuids: [p.uuid], role: "hero" }); done(); } }, "★"),
+      h("button", { class: "sm", title: "Unlink", onclick: async e => { e.stopPropagation(); await api("DELETE", "/api/links", { target: rec.id, uuids: [p.uuid] }); done(); } }, "✕"))));
+  g.append(...tiles);
+  const unlink = async uuids => {
+    if (!uuids.length) return;
+    const heroGone = rec.photos.some(p => p.role === "hero" && uuids.includes(p.uuid));
+    if (uuids.length > 1 && !confirm(`Unlink ${uuids.length} photo(s) from ${rec.id}?` + (heroGone ? "\n\nThis includes the cover (★) photo — another photo will become the cover." : "") + "\n\nThe photos stay in your Photos library.")) return;
+    await api("DELETE", "/api/links", { target: rec.id, uuids }); toast(`unlinked ${uuids.length} photo(s)`); done();
+  };
+  const drawSel = () => {
+    tiles.forEach(t => { t.classList.toggle("sel", sel.has(t.dataset.u)); t.querySelector(".ov").style.display = selecting ? "none" : ""; });
+    const n = sel.size, keepN = rec.photos.length - n;
+    bar.replaceChildren(...(selecting ? [
+      h("span", { class: "small" }, `${n} of ${rec.photos.length} selected`),
+      h("button", { class: "sm", onclick: () => { rec.photos.forEach(p => sel.add(p.uuid)); drawSel(); } }, "All"),
+      h("button", { class: "sm", onclick: () => { sel.clear(); drawSel(); } }, "None"),
+      h("button", { class: "sm", onclick: () => { rec.photos.forEach(p => sel.has(p.uuid) ? sel.delete(p.uuid) : sel.add(p.uuid)); drawSel(); } }, "Invert"),
+      h("button", { class: "sm danger", disabled: !n, onclick: () => unlink([...sel]) }, `Unlink selected (${n})`),
+      h("button", { class: "sm pri", disabled: !n || !keepN, title: "Unlink every photo that isn't selected", onclick: () => unlink(rec.photos.filter(p => !sel.has(p.uuid)).map(p => p.uuid)) }, `Keep only selected (unlink ${keepN})`),
+      h("button", { class: "sm", onclick: () => { selecting = false; sel.clear(); drawSel(); } }, "Done"),
+      h("span", { class: "muted small" }, "click to pick · shift-click for a range · space to look")] : []));
+  };
+  drawSel();
+  const selectBtn = rec.photos.length > 1 ? h("button", { class: "sm", title: "Pick several photos to unlink, or to keep", onclick: () => { selecting = !selecting; if (!selecting) sel.clear(); drawSel(); } }, "☑ Select…") : null;
+  const browseOutfits = async () => {
+    let featured = [];
+    if (ttype === "item") featured = (await api("GET", "/api/outfits?item=" + rec.id)).filter(o => o.source_album).map(o => ({ label: `${o.id} ${o.name}`, album: o.source_album }));
+    else if (rec.source_album) featured = [{ label: "This outfit's album", album: rec.source_album }];
+    else if (rec.photos_album) featured = [{ label: "This event's album", album: rec.photos_album }];
+    if (!featured.length) return toast(ttype === "item" ? "Not in any outfit with a Photos album yet" : "No Photos album set", true);
+    photoPicker(rec.id, reload, featured);
+  };
+  return h("section", {}, h("h3", {}, `Photos (${rec.photos.length})`,
+    h("button", { class: "sm", onclick: browseOutfits }, ttype === "item" ? "Browse outfit photos" : "Browse album"),
+    h("button", { class: "sm", onclick: () => photoPicker(rec.id, reload) }, "+ Add from Photos"), selectBtn),
+    rec.photos.length ? [bar, g] : h("div", { class: "muted small" }, "No photos linked."));
+}
+function historySection(rec, reload) {
+  const kind = select(META.event_kinds, "note", null, null), date = h("input", { placeholder: "YYYY-MM-DD", value: new Date().toISOString().slice(0, 10), style: "width:110px" }),
+    detail = h("input", { placeholder: "detail", class: "grow" }), ev = select(META.events.map(e => [e.id, e.name]), "", null, "(no event)");
+  return section("History",
+    h("div", { class: "list" }, rec.history.map(e => h("div", { class: "row small" }, h("span", { class: "id", style: "width:70px" }, e.date || "?"),
+      h("span", { class: "chip" + (["damaged", "lost"].includes(e.kind) ? " bad" : "") }, e.kind), h("span", { class: "grow" }, e.detail || "", e.event_id ? h("span", { class: "muted" }, " · " + e.event_id) : null),
+      h("button", { class: "sm", onclick: async () => { if (confirm("Delete history entry?")) { await api("DELETE", "/api/item-events/" + e.id); reload(); } } }, "✕"))),
+      h("div", { class: "row" }, kind, date, detail, ev, h("button", { class: "sm pri", onclick: async () => {
+        await api("POST", `/api/items/${rec.id}/events`, { kind: kind.value, date: date.value, detail: detail.value, event_id: ev.value }); toast("logged"); reload(); refreshList();
+        if (GONE_KINDS.includes(kind.value)) afterGone(rec.id); } }, "Log"))));
+}
+
+// ---------- outfits ----------
+const OF = { q: "", status: "" }; let OF_RETIRED = false;
+async function viewOutfits() {
+  const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(210px,1fr))" });
+  renderList = async () => {
+    let os = await api("GET", "/api/outfits?" + new URLSearchParams(Object.entries(OF).filter(([, v]) => v)));
+    if (!OF_RETIRED && OF.status !== "retired") {
+      const all = Object.fromEntries(os.map(o => [o.id, o])), keep = new Set(os.filter(o => o.status !== "retired").map(o => o.id));
+      for (const id of [...keep]) { let p = all[id].variant_of; while (p && all[p] && !keep.has(p)) { keep.add(p); p = all[p].variant_of; } }   // retired bases of active variants
+      os = os.filter(o => keep.has(o.id));
+    }
+    const byId = Object.fromEntries(os.map(o => [o.id, o])), kids = {};
+    for (const o of os) if (o.variant_of && byId[o.variant_of]) (kids[o.variant_of] ||= []).push(o);
+    const ordered = []; const walk = (o, d) => { ordered.push([o, d]); (kids[o.id] || []).forEach(k => walk(k, d + 1)); };
+    os.filter(o => !o.variant_of || !byId[o.variant_of]).forEach(o => walk(o, 0));
+    grid.replaceChildren(...ordered.map(([o, depth]) => h("div", { class: "card" + (o.variant_of ? " var" : "") + (o.status === "retired" ? " ret" : ""), onclick: () => go(o.id) }, img(o.hero, "no photo"),
+      h("div", { class: "b" }, h("div", { class: "id" }, o.id + (o.variant_of ? "  ↳ variant of " + o.variant_of : "")), h("div", { class: "t" }, o.name),
+        h("div", { class: "chips" }, h("span", { class: "chip " + (o.status === "complete" ? "ok" : o.status === "retired" ? "bad" : "warn") }, o.status),
+          o.n_variants ? h("span", { class: "chip acc" }, o.n_variants + " variant" + (o.n_variants > 1 ? "s" : "")) : null,
+          o.variant_of && o.n_changes ? h("span", { class: "chip" }, o.n_changes + " change" + (o.n_changes > 1 ? "s" : "")) : null,
+          o.n_gaps ? h("span", { class: "chip warn" }, o.n_gaps + " gap" + (o.n_gaps > 1 ? "s" : "")) : null,
+          o.n_wears ? h("span", { class: "chip acc" }, "worn " + o.n_wears + "×") : null,
+          o.needs_review ? h("span", { class: "chip warn" }, "review") : null,
+          o.rating ? h("span", { class: "stars" }, "★".repeat(o.rating)) : null),
+        h("div", { class: "small muted", style: "margin-top:5px" }, o.items.filter(s => s.item_id).map(s => s.name).join(" · "))))));
+    if (!os.length) grid.append(h("div", { class: "empty" }, "No outfits."));
+  };
+  $("#main").replaceChildren(h("div", { class: "bar" },
+    h("input", { type: "search", placeholder: "Search outfits, tags, concept, character…", value: OF.q, oninput: debounce(e => { OF.q = e.target.value; renderList(); }) }),
+    select(META.outfit_statuses, OF.status, e => { OF.status = e.target.value; renderList(); }, "All statuses"),
+    h("label", { class: "small" }, h("input", { type: "checkbox", checked: OF_RETIRED, onchange: e => { OF_RETIRED = e.target.checked; renderList(); } }), " show retired"),
+    h("button", { class: "pri", onclick: async () => { const n = prompt("Outfit name / concept"); if (!n) return; const r = await api("POST", "/api/outfits", { name: n, status: "concept" }); renderList(); go(r.id); } }, "+ New outfit")), grid);
+  await renderList();
+}
+let ITEM_IX = {};
+async function loadItemIndex() { ITEM_IX = Object.fromEntries((await api("GET", "/api/items?all=1")).map(i => [i.id, i])); }
+async function openOutfit(id) {
+  const [o] = await Promise.all([api("GET", "/api/outfits/" + id), loadItemIndex()]);
+  const save = async patch => { const r = await api("PATCH", "/api/outfits/" + id, patch); toast("saved"); refreshList(); if ("needs_review" in patch || "status" in patch) draw(r); };
+  const draw = rec => {
+    const F = (k, l, t = "text", op) => fieldEl(rec, k, l, t, save, op);
+    $("#drawer").className = "";
+    $("#drawer").replaceChildren(
+      h("div", { class: "dh" }, h("span", { class: "id" }, rec.id), h("h2", {}, rec.name),
+        rec.needs_review ? h("button", { class: "pri", onclick: () => save({ needs_review: 0 }) }, "✓ Confirm") : null,
+        rec.status === "retired" ? h("button", { onclick: async () => { if (await setOutfitRetired(rec, false)) openOutfit(rec.id); } }, "↺ Restore")
+          : h("button", { title: "Retire this outfit or variation (e.g. a piece is lost or passed on)", onclick: async () => { if (await setOutfitRetired(rec, true)) openOutfit(rec.id); } }, "Retire"),
+        h("button", { onclick: () => closeDrawer() }, "✕")),
+      rec.status === "retired" ? h("div", { class: "chip bad", style: "margin-bottom:10px" }, "Retired — hidden from the Outfits grid and skipped by Issues") : null,
+      h("div", { class: "hero" }, img(rec.hero, "no photo"), h("div", { class: "form grow", style: "flex:1" },
+        F("name", "Name", "text", { full: 1 }), F("status", "Status", "select", { options: META.outfit_statuses, blank: null }),
+        F("rating", "Rating", "select", { options: [["1", "★"], ["2", "★★"], ["3", "★★★"], ["4", "★★★★"], ["5", "★★★★★"]] }),
+        F("tags", "Tags (use / venue / aesthetic)", "text", { full: 1 }))),
+      familySection(rec, draw),
+      slotsSection(rec, draw),
+      section("Details", h("div", { class: "form" },
+        F("concept", "Concept", "textarea", { full: 1 }), F("character", "Character"), F("fit_config", "Fit config", "combo", { options: META.fit_configs }),
+        F("dressing_minutes", "Dressing (min)", "num"), F("needs_helper", "Needs helper", "check"),
+        F("max_hours", "Max wear (h)", "num"), F("heat_notes", "Heat / comfort"),
+        F("source_album", "Source album", "text", { full: 1 }), F("notes", "Notes", "textarea", { full: 1 }))),
+      wearsSection(rec.wears, { outfit_id: rec.id }, () => openOutfit(id)),
+      photosSection(rec, "outfit", () => openOutfit(id)),
+      h("div", { class: "bar", style: "margin-top:24px" }, h("button", { class: "danger", onclick: async () => {
+        if (!confirm(`Delete outfit ${rec.id}? Its slots go; wears keep their history without the link.`)) return;
+        await api("DELETE", "/api/outfits/" + id); closeDrawer(); refreshList(); } }, "Delete outfit")));
+  };
+  draw(o);
+}
+function familySection(rec, draw) {
+  const makeVariant = async () => {
+    const name = prompt("Name for the new variant", rec.name + " — "); if (!name) return;
+    const r = await api("POST", `/api/outfits/${rec.id}/variant`, { name }); toast("created " + r.id); refreshList(); go(r.id);
+  };
+  const setBase = async () => {
+    const t = await pickTarget(["outfit"], `Make ${rec.name} a variant of…`); if (!t) return;
+    if (!confirm(`Make ${rec.id} a variant of ${t}?\n\nPieces it shares with ${t} become inherited, pieces in the same slot become swaps, and ${t}'s other pieces are marked removed — so it looks the same, but follows future changes to ${t}.`)) return;
+    draw(await api("PATCH", "/api/outfits/" + rec.id, { variant_of: t })); refreshList();
+  };
+  const detach = async () => {
+    if (!confirm(`Detach ${rec.id} from ${rec.base.name}? It keeps its current pieces as its own and stops following changes to ${rec.variant_of}.`)) return;
+    draw(await api("POST", `/api/outfits/${rec.id}/detach`)); refreshList();
+  };
+  return h("section", {},
+    h("h3", {}, "Variations",
+      h("button", { class: "sm", onclick: makeVariant }, "⎘ Make a variant"),
+      rec.base ? h("button", { class: "sm", onclick: detach }, "Detach") : h("button", { class: "sm", onclick: setBase }, "Set base outfit…")),
+    rec.base ? h("div", { class: "fam small" }, "Variant of ",
+      [...rec.lineage].reverse().map((a, i, arr) => [h("a", { class: "lk", onclick: () => go(a.id) }, a.id + " " + a.name), i < arr.length - 1 ? " › " : ""]),
+      h("span", { class: "muted" }, " — inherited pieces follow the base; swap, remove or add pieces below.")) : null,
+    rec.variants.length ? h("div", { class: "list" }, rec.variants.map(v => h("div", { class: "row" + (v.status === "retired" ? " ret" : ""), style: "cursor:pointer", onclick: () => go(v.id) },
+      h("div", { class: "mini" }, img(v.hero, "")), h("div", { class: "grow" }, h("span", { class: "id" }, v.id + " "), h("b", {}, v.name)),
+      h("span", { class: "muted small" }, [v.swapped && `${v.swapped} swapped`, v.removed && `${v.removed} removed`, v.added && `${v.added} added`].filter(Boolean).join(" · ") || "same pieces"),
+      h("span", { class: "chip" + (v.status === "retired" ? " bad" : "") }, v.status),
+      h("button", { class: "sm", onclick: async e => { e.stopPropagation(); if (await setOutfitRetired(v, v.status !== "retired")) openOutfit(rec.id); } }, v.status === "retired" ? "↺ restore" : "retire")))) : (rec.base ? null : h("div", { class: "muted small" }, "No variants. A variant shares this outfit's pieces and records only what differs.")));
+}
+function partsRow(s, upd, readOnly) {
+  const ids = (s.with_parts || "").split(",").map(x => x.trim()).filter(Boolean);
+  if (!s.item_has_parts && !ids.length) return null;
+  const save = list => upd(s.id, { with_parts: list.join(",") || null });
+  return h("div", { class: "chips", style: "align-items:center;margin-top:4px", title: "Which of this item's parts (faceplate, attachments…) are fitted for this look" },
+    h("span", { class: "muted small" }, "Parts fitted:"), ids.length ? null : h("span", { class: "muted small" }, "none"),
+    ids.map(id => { const it = ITEM_IX[id];
+      return h("span", { class: "chip", style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
+        h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(it?.hero, "")),
+        h("a", { class: "lk", onclick: () => { location.hash = "items:" + id; } }, id + (it ? " " + it.name : "")),
+        readOnly ? null : h("a", { class: "lk", title: "Remove", onclick: () => save(ids.filter(x => x !== id)) }, "✕")); }),
+    readOnly ? null : h("button", { class: "sm", onclick: async () => {
+      const t = await pickTarget(["item"], `Parts of ${s.item_name} fitted for this look`, null, { part_of: s.item_id });
+      if (!t || ids.includes(t)) return; await loadItemIndex(); save([...ids, t]); } }, "+ part"));
+}
+function backupsRow(s, upd) {
+  const ids = (s.alternates || "").split(",").map(x => x.trim()).filter(Boolean);
+  const save = list => upd(s.id, { alternates: list.join(",") || null });
+  return h("div", { class: "chips", style: "align-items:center;margin-top:4px", title: "Backups: other items that can stand in for this piece (used for travel spares and swaps)" },
+    h("span", { class: "muted small" }, "Backups:"),
+    ids.length ? null : h("span", { class: "muted small" }, "none"),
+    ids.map(id => { const it = ITEM_IX[id];
+      return h("span", { class: "chip", style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
+        h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(it?.hero, "")),
+        h("a", { class: "lk", onclick: () => { location.hash = "items:" + id; } }, id + (it ? " " + it.name : " (missing)")),
+        h("a", { class: "lk", title: "Remove backup", onclick: () => save(ids.filter(x => x !== id)) }, "✕")); }),
+    h("button", { class: "sm", onclick: async () => {
+      const t = await pickTarget(["item"], `Backup for ${s.slot}` + (s.item_name ? ` (${s.item_name})` : ""), s.slot);
+      if (!t) return; if (t === s.item_id) return toast("that's the piece itself", true); if (ids.includes(t)) return toast("already a backup");
+      await loadItemIndex(); save([...ids, t]); } }, "+ backup"));
+}
+function slotsSection(rec, draw) {
+  const upd = async (sid, patch) => draw(await api("PATCH", "/api/slots/" + sid, patch));
+  const post = async body => draw(await api("POST", `/api/outfits/${rec.id}/slots`, body));
+  const itemLine = s => s.item_id ? [h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.item_id; } }, s.item_id + " " + s.item_name),
+      s.item_review ? h("span", { class: "chip warn", style: "margin-left:6px" }, "review") : null,
+      s.item_status && s.item_status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_status) : null,
+      ["damaged", "retired", "passed on"].includes(s.item_condition) ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null]
+    : h("span", { class: "chip warn" }, "gap — " + (s.want || "?"));
+  const inheritedRow = s => h("div", { class: "row inh", title: `Inherited from ${s.from_outfit}; changes there show up here` },
+    h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
+    h("div", { class: "grow" }, h("div", {}, itemLine(s), h("span", { class: "chip", style: "margin-left:6px" }, "from " + s.from_outfit)),
+      s.alternates ? h("div", { class: "muted small" }, "Backups: " + s.alternates.split(",").map(i => i + " " + (ITEM_IX[i]?.name || "")).join(", ")) : null,
+      partsRow(s, null, true)),
+    h("button", { class: "sm", title: "Swap in a different item for this variant", onclick: async () => { const t = await pickTarget(["item"], `Swap ${s.slot} in this variant`, s.slot);
+      if (t) post({ slot: s.slot, base_slot_id: s.id, item_id: t, required: s.required, alternates: s.alternates }); } }, "⇄ swap"),
+    h("button", { class: "sm", title: "Keep the item but change its backups / parts / notes here", onclick: () =>
+      post({ slot: s.slot, base_slot_id: s.id, item_id: s.item_id, want: s.want, required: s.required, alternates: s.alternates, with_parts: s.with_parts, notes: s.notes }) }, "✎ customise"),
+    h("button", { class: "sm", title: "Leave this piece out of this variant", onclick: () => post({ slot: s.slot, base_slot_id: s.id, removed: 1 }) }, "✕ remove"));
+  const removedRow = s => h("div", { class: "row gone" }, h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
+    h("div", { class: "grow" }, h("s", {}, s.item_id ? s.item_id + " " + s.item_name : "gap — " + (s.want || "")), h("span", { class: "chip", style: "margin-left:6px" }, "removed in this variant")),
+    h("button", { class: "sm", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.override_id)) }, "↺ restore"));
+  const rows = rec.slots.map(s => s.origin === "inherited" ? inheritedRow(s) : s.origin === "removed" ? removedRow(s) : h("div", { class: "row" + (s.item_id ? "" : " gap") },
+    s.item_id ? h("div", { class: "mini" }, img(s.hero, "")) : null,
+    h("div", { style: "width:105px" }, select(META.slots, s.slot, e => upd(s.id, { slot: e.target.value }), null)),
+    h("div", { class: "grow" },
+      s.item_id ? h("div", {}, h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.item_id; } }, s.item_id + " " + s.item_name),
+        s.item_review ? h("span", { class: "chip warn", style: "margin-left:6px" }, "review") : null,
+        s.item_status && s.item_status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_status) : null,
+        ["damaged", "retired", "passed on"].includes(s.item_condition) ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null)
+        : h("input", { placeholder: "gap — what's wanted", value: s.want || "", onchange: e => upd(s.id, { want: e.target.value }) }),
+      s.origin === "override" ? h("div", { class: "small muted", style: "margin-top:3px" }, "↳ in this variant, replaces ",
+        s.replaces?.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.replaces.item_id; } }, s.replaces.item_id + " " + s.replaces.item_name) : "gap", s.item_id === s.replaces?.item_id ? " (customised)" : "") : null,
+      backupsRow(s, upd), partsRow(s, upd),
+      h("input", { placeholder: "notes", value: s.notes || "", onchange: e => upd(s.id, { notes: e.target.value }), class: "small", style: "margin-top:4px" })),
+    h("label", { class: "small muted", title: "required" }, h("input", { type: "checkbox", checked: !!s.required, onchange: e => upd(s.id, { required: e.target.checked ? 1 : 0 }) }), " req"),
+    h("button", { class: "sm", title: "Choose item", onclick: async () => { const t = await pickTarget(["item"], "Fill " + s.slot, s.slot); if (t) upd(s.id, { item_id: t, want: s.want || null }); } }, "⇄"),
+    s.item_id ? h("button", { class: "sm", title: "Make it a gap", onclick: () => upd(s.id, { item_id: null, want: s.want || s.item_name }) }, "○") : null,
+    s.origin === "override" ? h("button", { class: "sm", title: "Go back to the base outfit's piece", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "↺ revert")
+      : h("button", { class: "sm", title: "Remove slot", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "✕")));
+  const slotSel = select(META.slots, "base", null, null);
+  const live = rec.slots.filter(s => s.origin !== "removed").length;
+  return section(`Pieces (${live})`, h("div", { class: "list" }, rows,
+    h("div", { class: "row" }, h("div", { style: "width:105px" }, slotSel), h("span", { class: "grow muted small" }, "add a slot"),
+      h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], "Add " + slotSel.value, slotSel.value); if (t) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, item_id: t })); } }, "+ item"),
+      h("button", { class: "sm", title: "Create a new item for this slot", onclick: async () => {
+        const id = await newItem(null, slotSel.value); if (!id) return;
+        draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, item_id: id })); refreshList();
+        if (rec.source_album) photoPicker(id, () => openOutfit(rec.id), [{ label: `${rec.id} ${rec.name}`, album: rec.source_album }]);
+      } }, "+ new item"),
+      h("button", { class: "sm", onclick: async () => { const w = prompt("What's needed for this " + slotSel.value + " slot?"); if (w) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, want: w })); } }, "+ gap"))));
+}
+function wearsSection(wears, base, reload) {
+  const ev = select(META.events.map(e => [e.id, e.name]), "", null, "(no event)"), date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: new Date().toISOString().slice(0, 10) }),
+    worked = h("input", { placeholder: "what worked" }), failed = h("input", { placeholder: "what failed / broke" });
+  let outfitSel = null;
+  if (!base.outfit_id) outfitSel = h("input", { placeholder: "outfit id (O…)", style: "width:90px" });
+  return section(`Worn (${wears.length})`, h("div", { class: "list" }, wears.map(w => h("div", { class: "row small" },
+    h("span", { class: "id", style: "width:70px" }, fmtDate(w.date)),
+    h("div", { class: "grow" }, h("div", {}, w.outfit_name ? h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + w.outfit_id; } }, w.outfit_name) : null,
+      w.event_name ? h("a", { class: "lk", onclick: () => { location.hash = "events:" + w.event_id; } }, (w.outfit_name ? " @ " : "") + w.event_name) : null),
+      h("input", { placeholder: "worked", value: w.worked || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { worked: e.target.value }).then(() => toast("saved")) }),
+      h("input", { placeholder: "failed", value: w.failed || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { failed: e.target.value }).then(() => toast("saved")) })),
+    h("button", { class: "sm", onclick: async () => { if (confirm("Delete this wear record?")) { await api("DELETE", "/api/wears/" + w.id); reload(); } } }, "✕"))),
+    h("div", { class: "row" }, outfitSel, base.outfit_id ? ev : null, date, h("div", { class: "grow", style: "display:flex;flex-direction:column;gap:4px" }, worked, failed),
+      h("button", { class: "sm pri", onclick: async () => {
+        await api("POST", "/api/wears", { outfit_id: base.outfit_id || outfitSel.value, event_id: base.event_id || ev.value, date: date.value, worked: worked.value, failed: failed.value });
+        toast("logged — each piece gets a 'worn' entry"); reload(); } }, "Log wear"))));
+}
+
+// ---------- events ----------
+async function viewEvents() {
+  const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(210px,1fr))" });
+  renderList = async () => {
+    const es = await api("GET", "/api/events");
+    grid.replaceChildren(...es.map(e => h("div", { class: "card", onclick: () => go(e.id) }, img(e.hero, e.kind || "event"),
+      h("div", { class: "b" }, h("div", { class: "id" }, e.id + " · " + (e.start_date || "")), h("div", { class: "t" }, e.name),
+        h("div", { class: "chips" }, e.kind && h("span", { class: "chip acc" }, e.kind), e.location && h("span", { class: "chip" }, e.location),
+          e.n_wears ? h("span", { class: "chip ok" }, e.n_wears + " looks") : null)))));
+  };
+  $("#main").replaceChildren(h("div", { class: "bar" },
+    h("button", { class: "pri", onclick: () => eventFromAlbum() }, "+ From Photos album"),
+    h("button", { onclick: async () => {
+      const n = prompt("Event / trip name"); if (!n) return; const r = await api("POST", "/api/events", { name: n }); await loadMeta(); renderList(); go(r.id); } }, "+ Blank event")), grid);
+  await renderList();
+}
+async function eventFromAlbum(preset) {
+  const src = await api("GET", "/api/album-sources");
+  const list = h("div", { class: "list" }), search = h("input", { type: "search", placeholder: "filter albums & folders…" });
+  const showUsed = h("input", { type: "checkbox" });
+  const create = async (s, form) => {
+    const body = { album: s.path, ...form };
+    const r = await api("POST", "/api/events/from-album", body); await loadMeta(); closeModal(); toast("created " + r.id);
+    if (VIEW !== "events") location.hash = "events:" + r.id; else { renderList(); go(r.id); }
+  };
+  const editRow = s => {   // inline confirm/edit of the suggestion
+    const g = s.suggest, name = h("input", { value: g.name }), kind = select(["event", "shoot", "outing", "trip"], g.kind, null, null),
+      start = h("input", { value: g.start_date || "", style: "width:110px" }), end = h("input", { value: g.end_date || "", style: "width:110px", placeholder: "end" }),
+      parent = select(META.events.map(e => [e.id, e.name]), g.parent_id || "", null, "(not part of a trip)");
+    return h("div", { class: "row", style: "flex-wrap:wrap;border-color:var(--accent)" }, h("div", { class: "grow", style: "min-width:200px" }, name), kind, start, end, parent,
+      h("button", { class: "sm pri", onclick: () => create(s, { name: name.value, kind: kind.value, start_date: start.value, end_date: end.value, parent_id: parent.value }) }, "Create"));
+  };
+  const draw = () => {
+    const f = search.value.toLowerCase();
+    list.replaceChildren(...src.filter(s => (showUsed.checked || !s.event) && (!f || s.path.toLowerCase().includes(f))).map(s => {
+      const depth = s.path.split("/").length;
+      const row = h("div", { class: "row", style: `margin-left:${(depth - 2) * 18}px;cursor:pointer` },
+        h("span", { class: "grow" }, s.folder ? "📁 " : "", h("b", {}, s.path.split("/").at(-1).replaceAll("\u2215", "/")), h("span", { class: "muted small" }, "  " + s.path.split("/").slice(0, -1).join(" / ").replaceAll("\u2215", "/"))),
+        h("span", { class: "muted small" }, `${s.n} photos · ${fmtDate(s.first)}${s.last && s.last.slice(0, 10) !== (s.first || "").slice(0, 10) ? " → " + fmtDate(s.last) : ""}`),
+        s.event ? h("a", { class: "lk", onclick: e => { e.stopPropagation(); closeModal(); location.hash = "events:" + s.event; } }, s.event) : null);
+      row.onclick = () => { const open = row.nextSibling?.dataset?.edit; list.querySelectorAll("[data-edit]").forEach(x => x.remove()); if (!open) { const e = editRow(s); e.dataset.edit = "1"; row.after(e); } };
+      return row;
+    }));
+  };
+  search.oninput = debounce(draw, 150); showUsed.onchange = draw;
+  if (preset) search.value = preset;
+  openModal(h("div", { class: "mbox" }, h("div", { class: "dh" }, h("h2", {}, "New event from Photos"), h("button", { onclick: closeModal }, "✕")),
+    h("div", { class: "bar" }, search, h("label", { class: "small" }, showUsed, " show albums already used")),
+    h("div", { class: "muted small", style: "margin-bottom:8px" }, "Pick an album, or a folder for a whole trip/event. Name and dates come from the album name and photo dates; edit before creating."),
+    list));
+  draw();
+}
+async function openEvent(id) {
+  const e = await api("GET", "/api/events/" + id);
+  const save = async patch => { await api("PATCH", "/api/events/" + id, patch); toast("saved"); refreshList(); loadMeta(); };
+  const F = (k, l, t = "text", op) => fieldEl(e, k, l, t, save, op);
+  $("#drawer").className = "";
+  $("#drawer").replaceChildren(
+    h("div", { class: "dh" }, h("span", { class: "id" }, e.id), h("h2", {}, e.name), h("button", { onclick: () => closeDrawer() }, "✕")),
+    h("div", { class: "form" }, F("name", "Name", "text", { full: 1 }),
+      F("kind", "Kind", "select", { options: ["event", "shoot", "outing", "trip"] }),
+      F("parent_id", "Part of trip", "select", { options: META.events.filter(x => x.id !== id).map(x => [x.id, x.name]) }),
+      F("start_date", "Start", "date", { ph: "YYYY-MM-DD" }), F("end_date", "End", "date", { ph: "YYYY-MM-DD" }),
+      F("location", "Location"), F("climate", "Climate"), F("dress_code", "Dress code", "text", { full: 1 }),
+      F("luggage", "Luggage limits (JSON: [{bag,max_kg,max_l,carry_on}])", "textarea", { full: 1 }),
+      F("photos_album", "Photos album", "text", { full: 1 }), F("notes", "Notes", "textarea", { full: 1 })),
+    e.children.length ? section("Within this trip", h("div", { class: "list" }, e.children.map(c => h("div", { class: "row" }, h("a", { class: "lk", onclick: () => go(c.id) }, c.id + " " + c.name), h("span", { class: "muted" }, c.start_date || ""))))) : null,
+    wearsSection(e.wears, { event_id: e.id }, () => openEvent(id)),
+    photosSection(e, "event", () => openEvent(id)),
+    h("div", { class: "bar", style: "margin-top:24px" }, h("button", { class: "danger", onclick: async () => {
+      if (!confirm(`Delete event ${e.id}?`)) return; await api("DELETE", "/api/events/" + id); await loadMeta(); closeDrawer(); refreshList(); } }, "Delete event")));
+}
+
+// ---------- photos ----------
+const PF = { album: "", folder: "", keyword: "", unlinked: false, favorites: false };
+const ALB_OPEN = new Set(); let ALB_OPEN_SAVED = false;   // folders opened before (remembered) — else database/settings.json defaults
+try { const v = JSON.parse(localStorage.getItem("wardrobe.albumOpen") || "null"); if (v) { v.forEach(x => ALB_OPEN.add(x)); ALB_OPEN_SAVED = true; } } catch (e) {}
+const saveAlbOpen = () => { try { localStorage.setItem("wardrobe.albumOpen", JSON.stringify([...ALB_OPEN])); } catch (e) {} };
+const disp = p => p.replaceAll("\u2215", "/");
+function albumTree(albums, choose) {      // folders → albums, like the Photos sidebar
+  const root = { kids: new Map() };
+  for (const a of albums) {
+    let cur = root, path = "";
+    a.album.split("/").forEach((part, i, arr) => {
+      path = path ? path + "/" + part : part;
+      if (!cur.kids.has(part)) cur.kids.set(part, { name: part, path, kids: new Map(), total: 0, album: null });
+      cur = cur.kids.get(part); cur.total += a.n; if (i === arr.length - 1) cur.album = a;
+    });
+  }
+  const sel = PF.album || PF.folder;     // open the folders leading to the current selection
+  if (sel) sel.split("/").slice(0, -1).reduce((acc, p) => { const x = acc ? acc + "/" + p : p; ALB_OPEN.add(x); return x; }, "");
+  const box = h("div", {});
+  const draw = (node, depth, into) => {
+    const kids = [...node.kids.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+    for (const k of kids) {
+      const pad = `padding-left:${6 + depth * 14}px`;
+      if (k.kids.size) {
+        const open = ALB_OPEN.has(k.path), sub = h("div", { style: open ? "" : "display:none" });
+        const row = h("div", { class: "it" + (PF.folder === k.path ? " on" : ""), style: pad, title: disp(k.path),
+          onclick: () => { const o = !ALB_OPEN.has(k.path); o ? ALB_OPEN.add(k.path) : ALB_OPEN.delete(k.path); saveAlbOpen();
+            sub.style.display = o ? "" : "none"; row.querySelector(".tw").textContent = o ? "▾" : "▸"; } },
+          h("span", { class: "tw", style: "width:10px;color:var(--dim)" }, open ? "▾" : "▸"), "📁 " + disp(k.name),
+          h("a", { class: "lk small", style: "margin-left:6px", title: "Show every photo in this folder", onclick: e => { e.stopPropagation(); choose({ folder: k.path }); } }, "all"),
+          h("span", { class: "n" }, k.total));
+        into.append(row, sub);
+        if (k.album) sub.append(h("div", { class: "it" + (PF.album === k.path ? " on" : ""), style: `padding-left:${20 + (depth + 1) * 14}px`, onclick: () => choose({ album: k.path }) }, "(album) " + disp(k.name), h("span", { class: "n" }, k.album.n)));
+        draw(k, depth + 1, sub);
+      } else {
+        into.append(h("div", { class: "it" + (PF.album === k.path ? " on" : ""), style: `padding-left:${20 + depth * 14}px`, title: disp(k.path), onclick: () => choose({ album: k.path }) },
+          disp(k.name), h("span", { class: "n" }, k.album ? k.album.n : k.total)));
+      }
+    }
+  };
+  draw(root, 0, box); return box;
+}
+let PSEL = new Set(), PLAST = -1, PLIST = [];
+async function photoBrowser(container, onPick, featured) {
+  if (featured?.length && !featured.some(f => f.album === PF.album)) { PF.album = featured[0].album; PF.folder = ""; PF.keyword = ""; }
+  const [albums, kws] = await Promise.all([api("GET", "/api/albums"), api("GET", "/api/keywords")]);
+  const grid = h("div", { class: "pgrid" }), info = h("span", { class: "muted small" }), actions = h("span", {}), evBtn = h("span", {});
+  const load = async () => {
+    evBtn.replaceChildren(PF.album || PF.folder ? h("button", { class: "sm", onclick: () => eventFromAlbum(PF.album || PF.folder) }, PF.folder ? "Make event from this folder…" : "Make event from this album…") : "");
+    if (!PF.album && !PF.keyword && !PF.folder) { grid.replaceChildren(h("div", { class: "empty" }, "Pick an album or keyword.")); info.textContent = ""; return; }
+    PLIST = await api("GET", "/api/photos?" + new URLSearchParams(Object.entries(PF).filter(([, v]) => v).map(([k, v]) => [k, v === true ? 1 : v])));
+    PSEL = new Set(); PLAST = -1; drawSel();
+    grid.replaceChildren(...PLIST.map((p, i) => {
+      const el = h("div", { class: "ph", "data-u": p.uuid, "data-ql": p.uuid, title: [fmtDate(p.taken), (p.album || "").replaceAll("\u2215", "/"), p.keywords, p.linked && "linked: " + p.linked].filter(Boolean).join(" · "), ondblclick: () => lightbox(p), onclick: ev => {
+        if (ev.shiftKey && PLAST >= 0) { const [a, b] = [Math.min(PLAST, i), Math.max(PLAST, i)]; for (let j = a; j <= b; j++) PSEL.add(PLIST[j].uuid); }
+        else PSEL.has(p.uuid) ? PSEL.delete(p.uuid) : PSEL.add(p.uuid);
+        PLAST = i; drawSel(); } },
+        h("img", { src: "/thumb/" + p.uuid, loading: "lazy" }), p.linked ? h("span", { class: "badge" }, p.linked) : null, p.favorite ? h("span", { class: "star" }, "♥") : null);
+      return el; }));
+    info.textContent = PLIST.length + " photos" + (PLIST.length >= 600 ? " (first 600)" : "");
+  };
+  const drawSel = () => {
+    grid.querySelectorAll(".ph").forEach(el => el.classList.toggle("sel", PSEL.has(el.dataset.u)));
+    actions.replaceChildren(PSEL.size ? h("span", {}, ` ${PSEL.size} selected `, onPick(PSEL, load), h("button", { class: "sm", onclick: () => { PSEL.clear(); drawSel(); } }, "clear")) : "");
+  };
+  const pick = (e, f) => { tree.querySelectorAll(".it").forEach(x => x.classList.remove("on")); e.currentTarget.classList.add("on"); f(); load(); };
+  const tree = h("div", { class: "side" },
+    featured?.length ? [h("div", { class: "muted small", style: "margin:4px 6px" }, "OUTFITS WITH THIS"),
+      featured.map(f => h("div", { class: "it" + (PF.album === f.album ? " on" : ""), title: f.album.replaceAll("\u2215", "/"),
+        onclick: e => pick(e, () => { PF.album = f.album; PF.folder = ""; PF.keyword = ""; }) }, f.label))] : null,
+    h("div", { class: "muted small", style: "margin:12px 6px 4px" }, "ALBUMS"),
+    albumTree(albums, sel => { PF.album = sel.album || ""; PF.folder = sel.folder || ""; PF.keyword = "";
+      tree.querySelectorAll(".it").forEach(x => x.classList.toggle("on", x.title === disp(sel.album || sel.folder) && !!(sel.folder ? x.querySelector(".tw") : !x.querySelector(".tw")))); load(); }),
+    h("div", { class: "muted small", style: "margin:12px 6px 4px" }, "KEYWORDS"),
+    kws.map(([k, n]) => h("div", { class: "it" + (PF.keyword === k ? " on" : ""), onclick: e => { PF.keyword = k; PF.album = ""; PF.folder = ""; tree.querySelectorAll(".it").forEach(x => x.classList.remove("on")); e.currentTarget.classList.add("on"); load(); } }, k, h("span", { class: "n" }, n))));
+  container.replaceChildren(h("div", { class: "split" }, tree, h("div", { style: "flex:1;overflow:auto" },
+    h("div", { class: "bar" },
+      h("label", { class: "small" }, h("input", { type: "checkbox", checked: PF.unlinked, onchange: e => { PF.unlinked = e.target.checked; load(); } }), " unlinked only"),
+      h("label", { class: "small" }, h("input", { type: "checkbox", checked: PF.favorites, onchange: e => { PF.favorites = e.target.checked; load(); } }), " favourites"),
+      info, actions, h("span", { class: "muted small" }, " · click select, shift-click range, double-click view"),
+      evBtn), grid)));
+  await load();
+}
+async function viewPhotos() {
+  const box = h("div", { style: "height:calc(100vh - 130px)" });
+  $("#main").replaceChildren(h("div", { class: "bar" }, h("button", { onclick: async e => { const b = e.currentTarget; b.disabled = true; b.textContent = "⟳ Syncing…"; try { await api("POST", "/api/photos/sync"); await loadMeta(); toast("Photos index refreshed"); viewPhotos(); } finally { b.disabled = false; b.textContent = "⟳ Sync from Photos"; } } }, "⟳ Sync from Photos"),
+    h("span", { class: "muted small" }, "Reads a copy of the Photos database; Photos itself is never modified.")), box);
+  const role = select(["ref", "hero", "detail", "damage"], "ref", null, null);
+  await photoBrowser(box, (sel, reload) => h("span", {}, role, h("button", { class: "sm pri", onclick: async () => {
+    const t = await pickTarget(["item", "outfit", "event"], `Link ${sel.size} photo(s) to…`); if (!t) return;
+    await api("POST", "/api/links", { target: t, uuids: [...sel], role: role.value }); toast(`linked to ${t}`); reload(); } }, "Link to…"),
+    h("button", { class: "sm", onclick: async () => { const names = prompt(`Create a new item from ${sel.size} photo(s) — name:`); if (!names) return;
+      const [it] = await api("POST", "/api/items", { names: [names], review: true }); await api("POST", "/api/links", { target: it.id, uuids: [...sel], role: "ref" }); toast("created " + it.id); location.hash = "items:" + it.id; } }, "New item from these")));
+}
+function photoPicker(target, reload, featured) {
+  const box = h("div", { style: "height:70vh" });
+  const done = () => { reload(); refreshList(); };
+  const onPick = sel => h("span", {},
+    h("button", { class: "sm pri", onclick: async () => { await api("POST", "/api/links", { target, uuids: [...sel], role: "ref" }); toast("linked"); closeModal(); done(); } }, "Link selected"),
+    sel.size === 1 ? h("button", { class: "sm", onclick: async () => {
+      const uuid = [...sel][0];
+      await api("POST", "/api/links", { target, uuids: [uuid], role: "ref" });
+      const p = PLIST.find(x => x.uuid === uuid) || { uuid };
+      closeModal(); done(); cropper(target, { ...p, crop: null, role: "ref" }, done);
+    } }, "✂ Crop as thumbnail…") : null);
+  const syncBtn = h("button", { class: "sm", title: "Rescan your Photos library for new photos and albums", onclick: async () => {
+    syncBtn.disabled = true; syncBtn.textContent = "⟳ Syncing…";
+    try { await api("POST", "/api/photos/sync"); await loadMeta(); toast("Photos index refreshed"); await photoBrowser(box, onPick, featured); }
+    finally { syncBtn.disabled = false; syncBtn.textContent = "⟳ Sync from Photos"; } } }, "⟳ Sync from Photos");
+  openModal(h("div", { class: "mbox", style: "width:min(1200px,96vw)" }, h("div", { class: "dh" }, h("h2", {}, "Photos for " + target), h("span", { class: "muted small" }, "space = quick look"),
+    syncBtn, h("button", { onclick: closeModal }, "✕")), box));
+  photoBrowser(box, onPick, featured);
+}
+function cropper(target, p, done) {
+  const ASPECT = 3 / 4;   // tile width / height
+  const image = h("img", { src: "/photo/" + p.uuid, style: "display:block;max-width:86vw;max-height:72vh;user-select:none", draggable: "false" });
+  const box = h("div", { style: "position:absolute;border:2px solid var(--accent);box-shadow:0 0 0 9999px #000a;cursor:move;touch-action:none" },
+    h("div", { "data-h": "1", style: "position:absolute;right:-7px;bottom:-7px;width:14px;height:14px;background:var(--accent);border-radius:3px;cursor:nwse-resize" }));
+  const stage = h("div", { style: "position:relative;overflow:hidden;display:inline-block" }, image, box);
+  const preview = h("div", { style: "width:120px" }, img(null)); let r;
+  const W = () => image.clientWidth, H = () => image.clientHeight;
+  const clamp = () => {
+    r.w = Math.min(r.w, W(), H() * ASPECT); r.w = Math.max(r.w, 30); r.h = r.w / ASPECT;
+    r.x = Math.min(Math.max(r.x, 0), W() - r.w); r.y = Math.min(Math.max(r.y, 0), H() - r.h);
+    Object.assign(box.style, { left: r.x + "px", top: r.y + "px", width: r.w + "px", height: r.h + "px" });
+    preview.replaceChildren(img(p.uuid + "|" + norm().join(",")));
+  };
+  const norm = () => [r.x / W(), r.y / H(), r.w / W(), r.h / H()];
+  image.onload = () => {
+    const c = p.crop ? JSON.parse(p.crop) : null;
+    if (c) r = { x: c[0] * W(), y: c[1] * H(), w: c[2] * W() };
+    else { const w = Math.min(W(), H() * ASPECT) * 0.8; r = { x: (W() - w) / 2, y: (H() - w / ASPECT) / 2, w }; }
+    r.h = r.w / ASPECT; clamp();
+  };
+  let drag = null;
+  box.addEventListener("pointerdown", e => { e.preventDefault(); box.setPointerCapture(e.pointerId); drag = { mode: e.target.dataset.h ? "size" : "move", sx: e.clientX, sy: e.clientY, r0: { ...r } }; });
+  box.addEventListener("pointermove", e => {
+    if (!drag) return; const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    if (drag.mode === "move") { r.x = drag.r0.x + dx; r.y = drag.r0.y + dy; }
+    else { r.w = drag.r0.w + Math.max(dx, dy * ASPECT); r.x = drag.r0.x; r.y = drag.r0.y; }
+    clamp();
+  });
+  box.addEventListener("pointerup", () => drag = null);
+  stage.addEventListener("wheel", e => { e.preventDefault(); const cx = r.x + r.w / 2, cy = r.y + r.h / 2; r.w *= e.deltaY > 0 ? 1.06 : 0.94; r.h = r.w / ASPECT; r.x = cx - r.w / 2; r.y = cy - r.h / 2; clamp(); }, { passive: false });
+  openModal(h("div", { class: "mbox", style: "width:auto;max-width:96vw" },
+    h("div", { class: "dh" }, h("h2", {}, "Crop thumbnail"), h("span", { class: "muted small" }, "drag to move · corner or scroll to resize"), h("button", { onclick: closeModal }, "✕")),
+    h("div", { style: "display:flex;gap:16px;align-items:flex-start" }, stage,
+      h("div", { style: "display:flex;flex-direction:column;gap:8px" }, h("div", { class: "muted small" }, "Preview"), preview,
+        h("button", { class: "pri", onclick: async () => { await api("POST", "/api/links", { target, uuids: [p.uuid], role: "hero", crop: norm() }); toast("thumbnail set"); closeModal(); done(); } }, "Use as thumbnail"),
+        p.crop ? h("button", { onclick: async () => { await api("POST", "/api/links", { target, uuids: [p.uuid], role: p.role || "ref", crop: null }); toast("crop removed"); closeModal(); done(); } }, "Remove crop") : null,
+        h("button", { onclick: closeModal }, "Cancel")))));
+}
+function lightbox(p) {
+  openModal(h("div", { class: "lb", onclick: closeModal }, h("img", { src: "/photo/" + p.uuid }),
+    h("div", { class: "small muted" }, [fmtDate(p.taken), p.album, p.keywords, p.linked && "linked: " + p.linked].filter(Boolean).join(" · "))));
+}
+
+// ---------- queue ----------
+async function viewQueue() {
+  const list = h("div", { class: "list" });
+  renderList = async () => {
+    const q = await api("GET", "/api/queue");
+    list.replaceChildren(h("div", { class: "muted small" }, `${q.length} items need attention — ranked by outfit use, review flag, missing fields. Fill them in a weigh-and-photograph session.`),
+      ...q.map(r => h("div", { class: "row", style: "cursor:pointer", onclick: () => go(r.id) }, h("div", { class: "mini" }, img(r.hero, "")),
+        h("div", { class: "grow" }, h("span", { class: "id" }, r.id + " "), h("b", {}, r.name),
+          h("div", { class: "chips" }, r.needs_review ? h("span", { class: "chip warn" }, "review") : null, r.n_outfits ? h("span", { class: "chip ok" }, r.n_outfits + " outfits") : null,
+            r.missing.split(" ").filter(Boolean).map(m => h("span", { class: "chip" }, m)))),
+        h("span", { class: "muted small" }, "score " + r.score))));
+  };
+  $("#main").replaceChildren(list); await renderList();
+}
+
+// ---------- issues ----------
+async function viewIssues() {
+  const box = h("div", {}), showInfo = h("input", { type: "checkbox", checked: true });
+  const sev = { problem: "bad", warning: "warn", info: "" };
+  const runFix = async (x, f) => {
+    if (f.nav) { if (f.filter) Object.assign(IF, f.filter); location.hash = f.nav.slice(1); return; }
+    let body = f.body;
+    if (f.pick) { const t = await pickTarget(["item"], `${f.label.replace("…", "")} — ${x.outfit_name || ""} ${f.slot || ""}`, f.slot); if (!t) return; body = { [f.field]: t }; }
+    await api(f.method, f.path, body); toast("fixed: " + f.label.replace("…", "")); renderList(); await loadMeta(); nav();
+  };
+  renderList = async () => {
+    const { kinds, issues } = await api("GET", "/api/issues");
+    const shown = issues.filter(x => showInfo.checked || x.severity !== "info");
+    if (!shown.length) return box.replaceChildren(h("div", { class: "empty" }, "✓ Nothing to fix."));
+    const by = {}; for (const x of shown) (by[x.kind] ||= []).push(x);
+    box.replaceChildren(...Object.keys(kinds).filter(k => by[k]).map(k => h("div", { class: "grp" },
+      h("h3", {}, h("span", { class: "chip " + sev[kinds[k].severity] }, kinds[k].severity), kinds[k].heading, h("span", { class: "n" }, by[k].length)),
+      h("div", { class: "muted small", style: "margin:-4px 0 8px" }, kinds[k].about),
+      h("div", { class: "list" }, by[k].map(x => h("div", { class: "row" }, h("div", { class: "mini" }, img(x.hero, "")),
+        h("div", { class: "grow" },
+          h("div", {}, x.outfit_id ? h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + x.outfit_id; } }, x.outfit_id + " " + x.outfit_name) : null,
+            !x.outfit_id && x.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + x.item_id; } }, x.item_id + " " + (x.item_name || "")) : null,
+            x.origin === "override" ? h("span", { class: "chip", style: "margin-left:6px" }, "swapped in this variant") : null),
+          h("div", { class: "small" }, x.text, x.outfit_id && x.item_id && x.kind !== "dup-item" ? h("a", { class: "lk", style: "margin-left:6px", onclick: () => { location.hash = "items:" + x.item_id; } }, "open item") : null),
+          x.affects?.length ? h("div", { class: "small muted" }, "also inherited by ", x.affects.map((v, i) => [i ? ", " : "", h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + v.id; } }, v.id + " " + v.name)]), " — fixing it here fixes them too") : null,
+          h("div", { class: "chips", style: "margin-top:5px" }, x.fixes.map(f => h("button", { class: "sm" + (f.label.startsWith("Use backup") ? " pri" : ""), onclick: () => runFix(x, f) }, f.label))))))))));
+  };
+  showInfo.onchange = () => renderList();
+  $("#main").replaceChildren(h("div", { class: "bar" }, h("h2", { style: "margin:0;font-size:16px" }, "Issues"),
+    h("span", { class: "muted small" }, "Problems first. Fixes only change the outfit or item listed."), h("span", { class: "sp" }),
+    h("label", { class: "small" }, showInfo, " show info"), h("button", { class: "sm", onclick: () => renderList() }, "↻ re-check")), box);
+  await renderList();
+}
+
+// ---------- makers ----------
+async function viewMakers() {
+  const [ms, cats] = await Promise.all([api("GET", "/api/makers"), api("GET", "/api/categories")]);
+  const catTable = h("table", { style: "max-width:720px" }, h("tr", {}, ["category", "items", ""].map(t => h("th", {}, t))),
+    [...cats].sort((a, b) => a.name.localeCompare(b.name)).map(cg => h("tr", {},
+      h("td", {}, h("input", { value: cg.name, title: "Rename: type the new name and press Tab or Enter", onchange: async e => {
+        const to = e.target.value.trim(); if (!to || to === cg.name) { e.target.value = cg.name; return; }
+        const merging = cats.some(x => x.name === to);
+        if (!confirm(merging ? `Merge "${cg.name}" into the existing "${to}"? Its ${cg.n_items} item(s) move to "${to}".` : `Rename "${cg.name}" to "${to}"? ${cg.n_items} item(s) will be updated.`)) { e.target.value = cg.name; return; }
+        const r = await api("POST", "/api/categories/rename", { from: cg.name, to }); toast(`renamed — ${r.items_changed} item(s) updated`); await loadMeta(); viewMakers(); } })),
+      h("td", {}, cg.n_items ? h("a", { class: "lk", onclick: () => { IF.category = cg.name; location.hash = "items"; } }, cg.n_items) : h("span", { class: "muted" }, "0")),
+      h("td", { style: "white-space:nowrap" },
+        cg.n_items ? select(cats.filter(x => x.name !== cg.name).map(x => x.name).sort(), "", async e => {
+          const to = e.target.value; if (!to) return;
+          if (!confirm(`Merge "${cg.name}" into "${to}"? Its ${cg.n_items} item(s) move to "${to}".`)) { e.target.value = ""; return; }
+          const r = await api("DELETE", "/api/categories", { name: cg.name, merge_into: to }); toast(`merged — ${r.items_changed} item(s) moved`); await loadMeta(); viewMakers(); }, "Merge into…")
+          : h("button", { class: "sm danger", title: "Remove this unused category", onclick: async () => {
+              if (!confirm(`Remove the unused category "${cg.name}"?`)) return; await api("DELETE", "/api/categories", { name: cg.name }); toast("removed"); await loadMeta(); viewMakers(); } }, "✕")))));
+  const cell = (m, k, w) => h("td", {}, h("input", { value: m[k] ?? "", style: w ? `width:${w}` : "", onchange: async e => { await api("PATCH", "/api/makers/" + m.id, { [k]: e.target.value }); toast("saved"); loadMeta(); } }));
+  $("#main").replaceChildren(
+    h("h3", { style: "margin:4px 0 6px" }, "Makers"),
+    h("div", { class: "muted small", style: "margin-bottom:8px" }, "Click a name to rename it — items stay linked (the id is internal and never changes)."),
+    h("div", { class: "bar" }, h("button", { class: "pri", onclick: async () => {
+      const n = prompt("Maker name"); if (!n) return; await api("POST", "/api/makers", { name: n }); await loadMeta(); viewMakers(); } }, "+ Maker")),
+    h("table", {}, h("tr", {}, ["id", "name", "specialty", "country", "lead (wk)", "url", "order folder", "notes", "items", ""].map(t => h("th", {}, t))),
+      ms.map(m => h("tr", {}, h("td", { class: "id" }, m.id), cell(m, "name"), cell(m, "specialty"), cell(m, "country", "60px"), cell(m, "lead_time_weeks", "60px"),
+        cell(m, "url"), cell(m, "order_folder"), cell(m, "notes"),
+        h("td", {}, h("a", { class: "lk", onclick: () => { IF.maker = m.id; location.hash = "items"; } }, m.n_items)),
+        h("td", { style: "white-space:nowrap" },
+          m.n_items ? select(ms.filter(x => x.id !== m.id).map(x => [x.id, x.name]), "", async e => {
+            const to = e.target.value; if (!to) return;
+            if (!confirm(`Merge ${m.name} into ${to}? Its ${m.n_items} item(s) move to ${to} and ${m.name} is deleted.`)) { e.target.value = ""; return; }
+            const r = await api("DELETE", "/api/makers/" + m.id, { merge_into: to }); toast(`merged — ${r.items_moved} item(s) moved`); await loadMeta(); viewMakers(); }, "Merge into…") : null,
+          h("button", { class: "sm danger", title: "Delete maker", onclick: async () => {
+            if (!confirm(m.n_items ? `Delete ${m.name}? Its ${m.n_items} item(s) will have no maker.` : `Delete ${m.name}?`)) return;
+            const r = await api("DELETE", "/api/makers/" + m.id); toast("deleted" + (r.items_moved ? ` — ${r.items_moved} item(s) now have no maker` : "")); await loadMeta(); viewMakers(); } }, "✕"))))),
+    h("h3", { style: "margin:28px 0 6px" }, "Categories"),
+    h("div", { class: "muted small", style: "margin-bottom:8px" }, "Rename a category by editing its name (renaming to an existing name merges them). Every item using it is updated."),
+    h("div", { class: "bar" }, h("button", { class: "pri", onclick: async () => {
+      const n = prompt("New category name"); if (!n) return; await api("POST", "/api/categories", { name: n }); toast("added"); await loadMeta(); viewMakers(); } }, "+ Category")),
+    catTable);
+}
+
+// ---------- modals ----------
+function openModal(content) { const m = $("#modal"); m.className = ""; m.replaceChildren(content); m.onclick = e => { if (e.target === m) closeModal(); }; }
+function closeModal() { $("#modal").className = "hidden"; $("#modal").replaceChildren(); }
+const SLOT_CATEGORY = { base: "catsuit", underlayer: "underlayer", shaping: "corset", padding: "padding", dress: "dress", top: "top", bottom: "bottom",
+  outer: "jacket", hands: "gloves", legs: "stockings", feet: "boots", head: "hood", face: "mask-other", wig: "wig", ears: "ears", neck: "collar", accessory: "accessory", prop: "prop", tech: "tech" };
+async function newItem(name, slot) {
+  name = (name || prompt("New item name") || "").trim(); if (!name) return null;
+  let cat = SLOT_CATEGORY[slot]; const ren = META.category_renames || {};
+  for (let i = 0; cat && ren[cat] && i < 10; i++) cat = ren[cat];          // follow the user's renames
+  const fields = cat ? { category: cat } : {};
+  const [it] = await api("POST", "/api/items", { names: [name], fields }); await loadMeta(); toast(`created ${it.id}`); return it.id;
+}
+function pickTarget(types, title, slot, extra = {}) {
+  return new Promise(resolve => {
+    let type = types[0]; const grid = h("div", { class: "grid", style: "grid-template-columns:repeat(auto-fill,minmax(130px,1fr))" });
+    const search = h("input", { type: "search", placeholder: "search…", oninput: debounce(() => load()) });
+    const load = async () => {
+      const q = encodeURIComponent(search.value);
+      const list = type === "item" ? await api("GET", "/api/items?all=1&q=" + q + (extra.part_of ? "&part_of=" + extra.part_of : "")) : type === "outfit" ? await api("GET", "/api/outfits?q=" + q)
+        : (await api("GET", "/api/events")).filter(e => e.name.toLowerCase().includes(search.value.toLowerCase()));
+      grid.replaceChildren(...list.map(r => h("div", { class: "card", onclick: () => { closeModal(); resolve(r.id); } }, img(r.hero, r.category || type),
+        h("div", { class: "b" }, h("div", { class: "id" }, r.id), h("div", { class: "t small" }, r.name)))));
+    };
+    openModal(h("div", { class: "mbox" }, h("div", { class: "dh" }, h("h2", {}, title), h("button", { onclick: () => { closeModal(); resolve(null); } }, "✕")),
+      h("div", { class: "bar" }, types.length > 1 ? select(types, type, e => { type = e.target.value; load(); }, null) : null, search,
+        types.includes("item") ? h("button", { class: "sm", onclick: async () => {
+          const id = await newItem(search.value.trim() ? (prompt("New item name", search.value.trim()) || "") : "", slot);
+          if (id && extra.part_of) await api("PATCH", "/api/items/" + id, { part_of: extra.part_of, part_role: "attachment" });
+          if (id) { closeModal(); resolve(id); } } }, extra.part_of ? "+ New part" : "+ New item") : null), grid));
+    search.focus(); load();
+  });
+}
+function quickAdd() {
+  const ta = h("textarea", { style: "min-height:180px", placeholder: "One piece per line, e.g.\nRed latex opera gloves\nPleaser Delight 3000 platforms (pink)\nBlack hood w/ zip mouth" });
+  const cat = select(META.categories, "", null, "(category: decide later)"), rev = h("input", { type: "checkbox" });
+  openModal(h("div", { class: "mbox", style: "width:min(560px,92vw)" }, h("h2", {}, "Quick add"), ta,
+    h("div", { class: "bar", style: "margin-top:10px" }, cat, h("label", { class: "small" }, rev, " mark for review"), h("span", { class: "sp" }),
+      h("button", { onclick: closeModal }, "Cancel"),
+      h("button", { class: "pri", onclick: async () => {
+        const names = ta.value.split("\n").map(s => s.trim()).filter(Boolean); if (!names.length) return;
+        const made = await api("POST", "/api/items", { names, review: rev.checked, fields: cat.value ? { category: cat.value } : {} });
+        closeModal(); toast(`added ${made.map(m => m.id).join(", ")}`); await loadMeta(); if (VIEW === "items") renderList(); else location.hash = "items"; } }, "Add"))));
+  ta.focus();
+}
+
+// action links have no href: never let a click on them navigate
+document.addEventListener("click", e => { const a = e.target.closest && e.target.closest("a.lk:not([href])"); if (a) e.preventDefault(); }, true);
+
+// ---------- Quick Look (space) ----------
+let QL_EL = null;                       // thumbnail under the pointer, or last clicked
+const qlOf = e => e.target.closest && e.target.closest("[data-ql]");
+document.addEventListener("mouseover", e => { const t = qlOf(e); if (t) QL_EL = t; }, true);
+document.addEventListener("click", e => { const t = qlOf(e); if (t) QL_EL = t; }, true);
+function qlSiblings(el) {                 // thumbnails in the same grid/list, in screen order
+  const box = el.closest(".groups") || el.closest(".pgrid, .grid, .list, aside, .mbox, main") || document.body;
+  return [...box.querySelectorAll("[data-ql]")].filter(x => x.offsetParent !== null || x.getClientRects().length);
+}
+function qlCaption(el) {
+  const card = el.closest(".card, .row"); const name = card && (card.querySelector(".t, b, a.lk")?.textContent || "");
+  return [card?.querySelector(".id")?.textContent, name, el.title].filter(Boolean).join(" · ");
+}
+function qlShow(el) {
+  const q = $("#ql"); if (!el) return;
+  document.querySelectorAll(".qlcur").forEach(x => x.classList.remove("qlcur")); el.classList.add("qlcur"); QL_EL = el;
+  const sib = qlSiblings(el), i = sib.indexOf(el);
+  q.className = ""; q.replaceChildren(
+    h("img", { src: "/photo/" + el.dataset.ql }),
+    h("div", { class: "cap" }, qlCaption(el), sib.length > 1 ? h("span", {}, `   ${i + 1} / ${sib.length}`) : null),
+    sib.length > 1 ? h("div", { class: "nav", style: "left:0", onclick: e => { e.stopPropagation(); qlStep(-1); } }, "‹") : null,
+    sib.length > 1 ? h("div", { class: "nav", style: "right:0", onclick: e => { e.stopPropagation(); qlStep(1); } }, "›") : null);
+  q.onclick = qlClose;
+  el.scrollIntoView({ block: "nearest" });
+}
+function qlStep(d) { if (!QL_EL) return; const sib = qlSiblings(QL_EL), i = sib.indexOf(QL_EL); if (i >= 0 && sib.length) qlShow(sib[(i + d + sib.length) % sib.length]); }
+function qlClose() { $("#ql").className = "hidden"; $("#ql").replaceChildren(); document.querySelectorAll(".qlcur").forEach(x => x.classList.remove("qlcur")); }
+const qlOpen = () => !$("#ql").classList.contains("hidden");
+document.addEventListener("keydown", e => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (qlOpen()) {
+    if (e.key === " " || e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); qlClose(); }
+    else if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); qlStep(1); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); qlStep(-1); }
+    return;
+  }
+  if (e.key === " " && !typing && QL_EL && document.body.contains(QL_EL)) { e.preventDefault(); qlShow(QL_EL); }
+}, true);
+
+// ---------- boot ----------
+(async () => { await loadMeta(); await route(); })();
+</script>
+</body></html>

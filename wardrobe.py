@@ -1,0 +1,689 @@
+#!/usr/bin/env python3
+"""Wardrobe catalog CLI — stdlib only (Pillow optional, for contact sheets).
+Run from anywhere: python3 ~/Documents/wardrobe/wardrobe.py <command> ...
+See STRATEGY.md for the model and workflows."""
+import argparse, glob, json, os, shutil, sqlite3, subprocess, sys, tempfile, datetime as dt
+
+HERE = os.path.dirname(os.path.abspath(__file__))          # the app (code) folder
+DATA = os.path.abspath(os.environ.get("WARDROBE_DATA") or os.path.join(HERE, "..", "database"))   # the data folder
+DB = os.path.join(DATA, "wardrobe.db")
+DUMP = os.path.join(DATA, "catalog.sql")
+# Photos index tables are rebuilt from Photos.app by photos-sync, so dumps keep their schema but not their rows
+DUMP_SKIP_ROWS = ("photos", "photo_albums")
+CATEGORIES = ["catsuit", "bodysuit", "dress", "top", "bottom", "skirt", "jacket", "corset",
+              "gloves", "stockings", "socks", "hood", "mask-kig", "mask-other", "helmet", "headphones",
+              "wig", "ears", "collar", "harness", "restraint", "boots", "shoes", "padding", "shaping",
+              "underlayer", "accessory", "jewellery", "prop", "bag", "tech", "care", "repair", "other",
+              "faceplate", "attachment", "eyes", "case"]
+PART_ROLES = ["attachment", "faceplate", "wig", "eyes", "ears", "hair accessory", "lining", "case", "accessory", "other"]
+SLOTS = ["base", "underlayer", "shaping", "padding", "dress", "top", "bottom", "outer", "hands", "legs",
+         "feet", "head", "face", "wig", "ears", "neck", "accessory", "prop", "tech"]
+PREFIX = {"items": "W", "outfits": "O", "events": "E"}
+
+ITEM_GAPS_VIEW = """CREATE VIEW IF NOT EXISTS item_gaps AS
+SELECT id, name, category, status,
+  trim(
+    (CASE WHEN category IS NULL THEN 'category ' ELSE '' END) ||
+    (CASE WHEN maker_id IS NULL AND coalesce(maker_note,'')='' THEN 'maker ' ELSE '' END) ||
+    (CASE WHEN colours IS NULL THEN 'colours ' ELSE '' END) ||
+    (CASE WHEN material IS NULL THEN 'material ' ELSE '' END) ||
+    (CASE WHEN condition IS NULL THEN 'condition ' ELSE '' END) ||
+    (CASE WHEN storage_location IS NULL THEN 'storage ' ELSE '' END) ||
+    (CASE WHEN weight_g IS NULL THEN 'weight ' ELSE '' END) ||
+    (CASE WHEN packed_volume_l IS NULL AND packed_dims_cm IS NULL THEN 'packed_size ' ELSE '' END) ||
+    (CASE WHEN fragility IS NULL THEN 'fragility ' ELSE '' END) ||
+    (CASE WHEN (SELECT count(*) FROM photo_links p WHERE p.target_type='item' AND p.target_id=items.id)=0 THEN 'photo ' ELSE '' END)
+  ) AS missing,
+  needs_review
+FROM items;"""
+
+# ---------- per-user settings (database/settings.json; optional) ----------
+DEFAULT_SETTINGS = {"photos": {"primary_album_prefixes": [], "default_open_folders": []}}
+def settings():
+    """DEFAULT_SETTINGS overlaid with database/settings.json, if present. Personal defaults live there, not in code."""
+    out = json.loads(json.dumps(DEFAULT_SETTINGS))
+    try:
+        with open(os.path.join(DATA, "settings.json"), encoding="utf-8") as f: user = json.load(f)
+        for k, v in user.items():
+            if isinstance(v, dict) and isinstance(out.get(k), dict): out[k].update(v)
+            else: out[k] = v
+    except FileNotFoundError: pass
+    except Exception as e: print(f"warning: ignoring settings.json ({e})", file=sys.stderr)
+    return out
+
+# ---------- backups (database repo) ----------
+def schema_version(c):
+    r = c.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() if c.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone() else None
+    return int(r[0]) if r else 0
+
+def app_commit():
+    try: return subprocess.run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip() or "uncommitted"
+    except Exception: return "unknown"
+
+def dump(c, path=DUMP):
+    """Write the catalog as SQL text: full schema (exactly as of this schema version) + all rows except the rebuildable Photos index.
+    The header records the schema version and the app commit, so any historical dump can be restored with matching code."""
+    counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("items", "outfits", "outfit_slots", "events", "makers", "photo_links", "item_events", "wears")}
+    lines = [f"-- Wardrobe catalog dump",
+             f"-- schema_version: {schema_version(c)}",
+             f"-- app_commit: {app_commit()}",
+             "-- rows: " + " ".join(f"{k}={v}" for k, v in counts.items()),
+             "-- not included: rows of " + ", ".join(DUMP_SKIP_ROWS) + " (rebuild with: wardrobe.py photos-sync)",
+             "-- restore: python3 app/wardrobe.py restore <this file>  (newer app code upgrades older schemas automatically)", ""]
+    skip = tuple(f'INSERT INTO "{t}"' for t in DUMP_SKIP_ROWS)
+    lines += [l for l in c.iterdump() if not l.startswith(skip)]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+    return counts
+
+def _git(*args, check=True):
+    return subprocess.run(["git", "-C", DATA, *args], capture_output=True, text=True, timeout=60, check=check)
+
+def backup(c, message="catalog snapshot", trailer=""):
+    """Dump and commit to the database repo (if DATA is a git repo). Tags the first commit at each schema version as schema-vN.
+    Returns the new commit hash, or None if nothing changed / no repo."""
+    if not os.path.isdir(os.path.join(DATA, ".git")): return None
+    dump(c); _git("add", "catalog.sql")
+    if _git("diff", "--cached", "--quiet", check=False).returncode == 0: return None
+    changed = [l for l in _git("diff", "--cached", "-U0", "catalog.sql").stdout.splitlines()
+               if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+    if all(l[1:].startswith("-- ") for l in changed):     # only header comments moved (e.g. a new app commit): not a data change
+        _git("reset", "-q", "HEAD", "catalog.sql"); _git("checkout", "-q", "--", "catalog.sql"); return None
+    v = schema_version(c)
+    _git("commit", "-q", "-m", f"{message}\n\nschema v{v} · app {app_commit()}" + (f"\n\n{trailer}" if trailer else ""))
+    if not _git("tag", "-l", f"schema-v{v}").stdout.strip(): _git("tag", f"schema-v{v}")
+    return _git("rev-parse", "--short", "HEAD").stdout.strip()
+
+def restore(src, out=None):
+    """Build a NEW database from a dump (never touches the live one). Older schemas are upgraded by migrate() on first open."""
+    out = out or os.path.join(DATA, f"restored-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
+    if os.path.exists(out): raise ValueError(f"{out} already exists")
+    r = sqlite3.connect(out); r.execute("PRAGMA journal_mode=PERSIST"); r.executescript(open(src, encoding="utf-8").read()); r.commit()
+    v = schema_version(r); r.close()
+    return out, v
+
+def categories(c):
+    """The user's category list: stored in meta (editable), seeded from CATEGORIES, plus any category items use that the list lacks."""
+    r = c.execute("SELECT value FROM meta WHERE key='categories'").fetchone()
+    cats = json.loads(r[0]) if r else list(CATEGORIES)
+    used = [x for (x,) in c.execute("SELECT DISTINCT category FROM items WHERE category IS NOT NULL AND category != ''")]
+    return cats + [u for u in used if u not in cats]
+
+def category_renames(c):
+    r = c.execute("SELECT value FROM meta WHERE key='category_renames'").fetchone()
+    return json.loads(r[0]) if r else {}
+
+def rename_category(c, old, new):
+    """Rename `old` to `new` everywhere; if `new` already exists this merges them. Returns items changed."""
+    old, new = old.strip(), new.strip()
+    if not old or not new or old == new: raise ValueError("give a different new name")
+    cats = categories(c)
+    if old not in cats: raise ValueError(f"no category '{old}'")
+    n = c.execute("UPDATE items SET category=?, updated_at=? WHERE category=?", (new, dt.datetime.now().isoformat(timespec="seconds"), old)).rowcount
+    cats = [new if x == old else x for x in cats]; cats = list(dict.fromkeys(cats))
+    ren = {k: (new if v == old else v) for k, v in category_renames(c).items()}; ren[old] = new; ren.pop(new, None)
+    c.execute("INSERT OR REPLACE INTO meta VALUES('categories', ?)", (json.dumps(cats),))
+    c.execute("INSERT OR REPLACE INTO meta VALUES('category_renames', ?)", (json.dumps(ren),))
+    return n
+
+def set_categories(c, cats):
+    c.execute("INSERT OR REPLACE INTO meta VALUES('categories', ?)", (json.dumps(list(dict.fromkeys(x.strip() for x in cats if x.strip()))),))
+
+def photos_lib():
+    for p in [os.environ.get("WARDROBE_PHOTOS_LIB"),
+              os.path.expanduser("~/mnt/Pictures/Photos Library.photoslibrary"),
+              os.path.expanduser("~/Pictures/Photos Library.photoslibrary")]:
+        if p and os.path.isdir(p): return p
+    sys.exit("Photos library not found; set WARDROBE_PHOTOS_LIB")
+
+_MIGRATED = False
+def migrate(c):
+    """In-place schema upgrades.
+    v2: photo_links.crop = JSON [x,y,w,h] (0-1 fractions of the image).
+    v3: outfit variants (outfits.variant_of; outfit_slots.base_slot_id/removed = overrides of the base outfit's slots),
+        item parts (items.part_of/part_role) and the parts fitted in a slot (outfit_slots.with_parts)."""
+    cl = lambda t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
+    pending = ("crop" not in cl("photo_links") or "variant_of" not in cl("outfits")
+               or not c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_albums'").fetchone() or "maker_note" not in cl("items"))
+    if pending:   # keep a restorable copy of the old schema + data before changing anything
+        try: backup(c, f"snapshot before schema upgrade from v{schema_version(c)}")
+        except Exception as e: print(f"warning: pre-upgrade backup failed: {e}", file=sys.stderr)
+    if "crop" not in cl("photo_links"):
+        c.execute("ALTER TABLE photo_links ADD COLUMN crop TEXT")
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','2')"); c.commit()
+    if "variant_of" not in cl("outfits"):
+        c.execute("ALTER TABLE outfits ADD COLUMN variant_of TEXT REFERENCES outfits(id)")
+        c.execute("ALTER TABLE outfit_slots ADD COLUMN base_slot_id INTEGER")
+        c.execute("ALTER TABLE outfit_slots ADD COLUMN removed INTEGER DEFAULT 0")
+        c.execute("ALTER TABLE outfit_slots ADD COLUMN with_parts TEXT")
+        c.execute("ALTER TABLE items ADD COLUMN part_of TEXT REFERENCES items(id)")
+        c.execute("ALTER TABLE items ADD COLUMN part_role TEXT")
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','3')"); c.commit()
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_albums'").fetchone():
+        # v4: a photo can be in many albums (photos.album is only its primary one, for display)
+        c.execute("CREATE TABLE photo_albums (uuid TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY (uuid, album))")
+        c.execute("CREATE INDEX ix_photo_albums_album ON photo_albums(album)")
+        c.execute("INSERT OR IGNORE INTO photo_albums SELECT uuid, album FROM photos WHERE album IS NOT NULL")
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','4')"); c.commit()
+    if "maker_note" not in cl("items"):
+        # v5: items.maker_note — the maker is knowingly unknown / a one-off, so it isn't a missing field
+        c.execute("ALTER TABLE items ADD COLUMN maker_note TEXT")
+        c.execute("DROP VIEW IF EXISTS item_gaps")
+        c.execute(ITEM_GAPS_VIEW)
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','5')"); c.commit()
+
+# ---------- variants & parts ----------
+def effective_slots(c, oid, _seen=None):
+    """An outfit's pieces after inheritance. Each row is a dict of outfit_slots columns plus:
+       origin = own | inherited | override | removed; from_outfit (where an inherited row lives);
+       replaces = the base row an override/removal applies to. Callers that count usage skip 'removed'."""
+    _seen = set(_seen or ())
+    if oid in _seen: return []                           # cycle guard
+    _seen.add(oid)
+    o = c.execute("SELECT variant_of FROM outfits WHERE id=?", (oid,)).fetchone()
+    own = [dict(r) for r in c.execute("SELECT * FROM outfit_slots WHERE outfit_id=? ORDER BY id", (oid,))]
+    if not o or not o[0]:
+        return [{**r, "origin": "own"} for r in own]
+    base = effective_slots(c, o[0], _seen)
+    base_ids = {b["id"] for b in base}
+    over = {r["base_slot_id"]: r for r in own if r["base_slot_id"] in base_ids}
+    out = []
+    for b in base:
+        if b["origin"] == "removed": continue           # removed further up stays removed
+        r = over.get(b["id"])
+        if r is None: out.append({**b, "origin": "inherited", "from_outfit": b.get("from_outfit") or b["outfit_id"]})
+        elif r["removed"]: out.append({**b, "origin": "removed", "override_id": r["id"], "replaces": b})
+        else: out.append({**r, "origin": "override", "replaces": b})
+    out += [{**r, "origin": "own"} for r in own if r["base_slot_id"] not in base_ids and not r["removed"]]
+    return out
+
+def live_slots(c, oid): return [s for s in effective_slots(c, oid) if s["origin"] != "removed"]
+
+def outfit_uses(c):
+    """{item_id: [{outfit_id, outfit_name, slot, use}]} where use = primary | backup | part, across all outfits incl. inherited pieces."""
+    uses = {}
+    for oid, name, status in c.execute("SELECT id, name, status FROM outfits").fetchall():
+        for s in live_slots(c, oid):
+            def add(i, use):
+                if i: uses.setdefault(i, []).append({"outfit_id": oid, "outfit_name": name, "outfit_status": status, "slot": s["slot"], "use": use,
+                                                     "inherited": s["origin"] == "inherited"})
+            add(s["item_id"], "primary")
+            for x in (s["alternates"] or "").split(","): add(x.strip(), "backup")
+            for x in (s["with_parts"] or "").split(","): add(x.strip(), "part")
+    return uses
+
+def outfit_ancestors(c, oid):
+    seen = []
+    while oid and oid not in seen:
+        seen.append(oid); r = c.execute("SELECT variant_of FROM outfits WHERE id=?", (oid,)).fetchone(); oid = r[0] if r else None
+    return seen[1:]
+
+def item_ancestors(c, iid):
+    seen = []
+    while iid and iid not in seen:
+        seen.append(iid); r = c.execute("SELECT part_of FROM items WHERE id=?", (iid,)).fetchone(); iid = r[0] if r else None
+    return seen[1:]
+
+def attach_variant(c, oid, base):
+    """Make standalone outfit `oid` a variant of `base`, keeping only its differences:
+       same slot + same item as a base piece → inherited; same slot, different item → swap; base pieces it lacks → removed; the rest → additions."""
+    own = [dict(r) for r in c.execute("SELECT * FROM outfit_slots WHERE outfit_id=? ORDER BY id", (oid,))]
+    base_rows = live_slots(c, base); used = set()
+    c.execute("UPDATE outfits SET variant_of=? WHERE id=?", (base, oid))
+    for r in own:
+        same = next((b for b in base_rows if b["id"] not in used and b["slot"] == r["slot"] and b["item_id"] == r["item_id"] and b["want"] == r["want"]), None)
+        if same:
+            used.add(same["id"])
+            if (r["alternates"], r["with_parts"], r["notes"], r["required"]) == (same["alternates"], same["with_parts"], same["notes"], same["required"]):
+                c.execute("DELETE FROM outfit_slots WHERE id=?", (r["id"],)); continue
+            c.execute("UPDATE outfit_slots SET base_slot_id=? WHERE id=?", (same["id"], r["id"])); continue
+        swap = next((b for b in base_rows if b["id"] not in used and b["slot"] == r["slot"]), None)
+        if swap: used.add(swap["id"]); c.execute("UPDATE outfit_slots SET base_slot_id=? WHERE id=?", (swap["id"], r["id"]))
+    for b in base_rows:
+        if b["id"] not in used:
+            c.execute("INSERT INTO outfit_slots(outfit_id,slot,base_slot_id,removed) VALUES(?,?,?,1)", (oid, b["slot"], b["id"]))
+
+GONE_STATUS = ("sold", "gifted", "retired", "lost"); GONE_COND = ("retired", "passed on")
+ISSUE_KINDS = {   # kind: (severity, heading, explanation)
+    "gone-item":      ("problem", "Outfits using pieces you no longer have", "A piece in the outfit is retired, sold, gifted, lost or passed on."),
+    "gone-backup":    ("warning", "Backups you no longer have", "A slot lists a retired / passed-on item as its backup."),
+    "damaged-item":   ("warning", "Damaged pieces in outfits", "Repair before wearing, or swap in a backup."),
+    "lent-item":      ("info",    "Pieces out on loan", "In an outfit but currently lent out."),
+    "gap-in-complete":("problem", "'Complete' outfits with a required gap", "Either fill the gap or mark the outfit partial."),
+    "empty-outfit":   ("warning", "Outfits with no pieces", "Nothing in it yet."),
+    "dup-item":       ("warning", "Same item in two slots of one outfit", "Often left over from a merge — usually one slot should go."),
+    "stale-part":     ("warning", "Fitted parts that don't belong to the slot's item", "The part was detached from that item, or the item was swapped."),
+    "gone-part":      ("problem", "Fitted parts you no longer have", "A faceplate / attachment fitted for this look is lost, retired or passed on — retire this variation or fit another part."),
+    "unknown-maker":  ("warning", "Items with an unknown maker", "The maker record was deleted or mistyped."),
+    "missing-parent": ("problem", "Broken links", "A variant's base outfit, or a part's parent item, no longer exists."),
+    "review":         ("info",    "Records still flagged for review", "Machine-seeded guesses waiting for your confirmation."),
+}
+
+def find_issues(c):
+    """Everything worth fixing, variant-aware. A problem on an inherited piece is reported once, on the outfit that owns
+       the row, with `affects` listing the variants that inherit it."""
+    items = {r["id"]: dict(r) for r in c.execute("SELECT id,name,status,condition,part_of,maker_id,needs_review FROM items")}
+    gone = lambda i: i in items and (items[i]["status"] in GONE_STATUS or (items[i]["condition"] or "") in GONE_COND)
+    why = lambda i: items[i]["condition"] if (items[i]["condition"] or "") in GONE_COND else items[i]["status"]
+    outfits = {r["id"]: dict(r) for r in c.execute("SELECT id,name,status,variant_of,needs_review FROM outfits")}
+    out = []; inherit_from = {}
+    def add(kind, **k): out.append({"kind": kind, "severity": ISSUE_KINDS[kind][0], **k})
+    active = lambda oid: outfits[oid]["status"] != "retired"
+    LIVE = {oid: live_slots(c, oid) for oid in outfits}
+    for oid, live in LIVE.items():                   # who inherits which row (active outfits only)
+        if active(oid):
+            for s in live:
+                if s["origin"] == "inherited": inherit_from.setdefault(s["id"], []).append(oid)
+    for oid, o in outfits.items():
+        live = LIVE[oid]
+        if not active(oid):
+            # retired outfits aren't expected to be wearable — but rows that active variants still inherit are checked here
+            live = [s for s in live if s["origin"] != "inherited" and inherit_from.get(s["id"])]
+            if not live: continue
+        elif not live: add("empty-outfit", outfit_id=oid, text=f"{o['name']} has no pieces")
+        seen = {}
+        for s in live:
+            if s["item_id"] and active(oid): seen.setdefault(s["item_id"], []).append((s["slot"], s["id"], s["origin"]))
+            if s["origin"] == "inherited": continue    # reported where the row lives
+            base = dict(outfit_id=oid, slot_id=s["id"], slot=s["slot"], origin=s["origin"], outfit_retired=not active(oid))
+            i = s["item_id"]
+            if i and gone(i): add("gone-item", item_id=i, alternates=s["alternates"], text=f"{s['slot']}: {i} {items[i]['name']} is {why(i)}", **base)
+            elif i and items.get(i, {}).get("condition") == "damaged": add("damaged-item", item_id=i, text=f"{s['slot']}: {i} {items[i]['name']} is damaged", **base)
+            elif i and items.get(i, {}).get("status") == "lent": add("lent-item", item_id=i, text=f"{s['slot']}: {i} {items[i]['name']} is lent out", **base)
+            for b in [x for x in (s["alternates"] or "").split(",") if x]:
+                if b not in items or gone(b): add("gone-backup", item_id=b, text=f"{s['slot']}: backup {b} {items.get(b, {}).get('name', '(deleted)')} is {why(b) if b in items else 'deleted'}", **base)
+            for pt in [x for x in (s["with_parts"] or "").split(",") if x]:
+                if pt in items and gone(pt): add("gone-part", item_id=pt, text=f"{s['slot']}: fitted part {pt} {items[pt]['name']} is {why(pt)}", **base)
+                elif pt not in items or items[pt]["part_of"] != i: add("stale-part", item_id=pt, text=f"{s['slot']}: fitted part {pt} {items.get(pt, {}).get('name', '(deleted)')} isn't a part of {i or 'this slot'}", **base)
+            if o["status"] == "complete" and active(oid) and i is None and s["required"]: add("gap-in-complete", text=f"{s['slot']}: gap — {s['want'] or '?'}", **base)
+        for i, slots in seen.items():
+            if len(slots) > 1: add("dup-item", outfit_id=oid, item_id=i, slots=[{"slot": a, "slot_id": b, "origin": o_} for a, b, o_ in slots],
+                                   text=f"{i} {items.get(i, {}).get('name', '')} is in {', '.join(a for a, _, _ in slots)}")
+        if not active(oid): continue
+        if o["variant_of"] and o["variant_of"] not in outfits: add("missing-parent", outfit_id=oid, text=f"{o['name']} is a variant of missing outfit {o['variant_of']}")
+        if oid in outfit_ancestors(c, oid): add("missing-parent", outfit_id=oid, text=f"{o['name']} is part of a variant loop")
+    for iid, it in items.items():
+        if it["part_of"] and it["part_of"] not in items: add("missing-parent", item_id=iid, text=f"{it['name']} is a part of missing item {it['part_of']}")
+        if it["maker_id"] and not c.execute("SELECT 1 FROM makers WHERE id=?", (it["maker_id"],)).fetchone(): add("unknown-maker", item_id=iid, text=f"{it['name']}: maker '{it['maker_id']}'")
+    for x in out:
+        if x.get("slot_id"): x["affects"] = [v for v in inherit_from.get(x["slot_id"], []) if v != x["outfit_id"]]
+    n_rev_i = sum(1 for it in items.values() if it["needs_review"] and it["status"] not in GONE_STATUS)
+    n_rev_o = sum(1 for o in outfits.values() if o["needs_review"])
+    if n_rev_i or n_rev_o: add("review", text=f"{n_rev_i} items and {n_rev_o} outfits", n_items=n_rev_i, n_outfits=n_rev_o)
+    order = {"problem": 0, "warning": 1, "info": 2}
+    return sorted(out, key=lambda x: (order[x["severity"]], list(ISSUE_KINDS).index(x["kind"])))
+
+def detach_variant(c, oid):
+    """Turn a variant into a standalone outfit: copy its effective pieces into its own rows, drop overrides."""
+    rows = live_slots(c, oid)
+    c.execute("DELETE FROM outfit_slots WHERE outfit_id=?", (oid,))
+    for s in rows:
+        c.execute("INSERT INTO outfit_slots(outfit_id,slot,item_id,want,required,alternates,notes,with_parts) VALUES(?,?,?,?,?,?,?,?)",
+                  (oid, s["slot"], s["item_id"], s["want"], s["required"], s["alternates"], s["notes"], s["with_parts"]))
+    c.execute("UPDATE outfits SET variant_of=NULL WHERE id=?", (oid,))
+
+def db():
+    global _MIGRATED
+    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
+    # PERSIST: never delete the journal file (deletes are blocked in some sandboxes; harmless on macOS)
+    c.execute("PRAGMA journal_mode=PERSIST"); c.execute("PRAGMA foreign_keys=ON")
+    if not _MIGRATED and c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_links'").fetchone():
+        migrate(c); _MIGRATED = True
+    return c
+
+def next_id(c, table):
+    p = PREFIX[table]
+    r = c.execute(f"SELECT id FROM {table} WHERE id LIKE ? ORDER BY CAST(substr(id,2) AS INT) DESC LIMIT 1", (p + "%",)).fetchone()
+    return f"{p}{(int(r[0][1:]) + 1 if r else 1):03d}"
+
+def cols(c, table): return [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+def table_for(i): return {"W": "items", "O": "outfits", "E": "events"}.get(i[:1].upper())
+
+def apply_fields(c, table, rid, pairs):
+    """pairs: ['field=value', 'attrs.key=value', ...]; empty value -> NULL"""
+    valid = cols(c, table); sets = {}; attrs = None
+    for kv in pairs:
+        k, _, v = kv.partition("=")
+        v = None if v == "" else v
+        if k.startswith("attrs."):
+            if attrs is None:
+                row = c.execute(f"SELECT attrs FROM {table} WHERE id=?", (rid,)).fetchone()
+                attrs = json.loads(row[0]) if row and row[0] else {}
+            attrs[k[6:]] = v
+        elif k in valid and k not in ("id", "created_at"):
+            sets[k] = v
+        else: sys.exit(f"unknown field '{k}' for {table}. Valid: {', '.join(valid)}")
+    if attrs is not None: sets["attrs"] = json.dumps(attrs, ensure_ascii=False)
+    if table == "items" and sets.get("category") and sets["category"] not in categories(c):
+        print(f"note: category '{sets['category']}' is new — added to the category list", file=sys.stderr)
+        set_categories(c, categories(c) + [sets["category"]])
+    if "updated_at" in valid: sets["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+    if sets:
+        c.execute(f"UPDATE {table} SET {', '.join(k+'=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
+
+# ---------- commands ----------
+def cmd_init(a):
+    c = db(); c.executescript(open(os.path.join(HERE, "schema.sql")).read())
+    c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','1')"); c.commit(); print("ok", DB)
+
+def cmd_add(a):
+    c = db(); out = []
+    for name in a.names:
+        i = next_id(c, "items")
+        c.execute("INSERT INTO items(id,name,needs_review) VALUES(?,?,?)", (i, name, 1 if a.review else 0))
+        apply_fields(c, "items", i, a.set or [])
+        out.append(i); print(i, name)
+    c.commit()
+
+def cmd_set(a):
+    c = db(); t = table_for(a.id)
+    if not c.execute(f"SELECT 1 FROM {t} WHERE id=?", (a.id,)).fetchone(): sys.exit("no such id")
+    apply_fields(c, t, a.id, a.fields); c.commit(); print("ok")
+
+def row_dict(r): return {k: r[k] for k in r.keys() if r[k] is not None}
+
+def cmd_show(a):
+    c = db(); t = table_for(a.id); r = c.execute(f"SELECT * FROM {t} WHERE id=?", (a.id,)).fetchone()
+    if not r: sys.exit("no such id")
+    d = row_dict(r)
+    if t == "items":
+        d["missing"] = c.execute("SELECT missing FROM item_gaps WHERE id=?", (a.id,)).fetchone()[0]
+        d["outfits"] = [f"{u['outfit_id']} {u['outfit_name']} ({u['slot']}, {u['use']}{', inherited' if u['inherited'] else ''})" for u in outfit_uses(c).get(a.id, [])]
+        d["parts"] = [f"{x[0]} {x[1]} ({x[2] or 'part'})" for x in c.execute("SELECT id,name,part_role FROM items WHERE part_of=?", (a.id,))]
+        d["history"] = [f"{x['date'] or '?'} {x['kind']} {x['detail'] or ''}".strip() for x in c.execute("SELECT * FROM item_events WHERE item_id=? ORDER BY date", (a.id,))]
+    if t == "outfits":
+        nm = lambda i: (c.execute("SELECT name FROM items WHERE id=?", (i,)).fetchone() or [""])[0]
+        d["slots"] = [f"{s['slot']}: " + (f"{s['item_id']} {nm(s['item_id'])}" if s['item_id'] else f"GAP — {s['want']}") +
+                      ("" if s['required'] else " (optional)") + (f" alt:{s['alternates']}" if s['alternates'] else "") +
+                      (f" parts:{s['with_parts']}" if s['with_parts'] else "") + (f" — {s['notes']}" if s['notes'] else "") +
+                      ({"inherited": f"  [from {s.get('from_outfit')}]", "override": "  [swapped in this variant]", "removed": "  [REMOVED in this variant]"}.get(s["origin"], ""))
+                      for s in effective_slots(c, a.id)]
+        d["variants"] = [f"{x[0]} {x[1]}" for x in c.execute("SELECT id,name FROM outfits WHERE variant_of=?", (a.id,))]
+        d["wears"] = [dict(x) for x in c.execute("SELECT date,event_id,worked,failed FROM wears WHERE outfit_id=?", (a.id,))]
+    d["photos"] = c.execute("SELECT count(*) FROM photo_links WHERE target_id=?", (a.id,)).fetchone()[0]
+    print(json.dumps(d, indent=1, ensure_ascii=False))
+
+def cmd_list(a):
+    c = db(); t = {"items": "items", "outfits": "outfits", "events": "events", "makers": "makers"}[a.what]
+    q, p = f"SELECT * FROM {t} WHERE 1", []
+    if a.category: q += " AND category=?"; p.append(a.category)
+    if a.status: q += " AND status=?"; p.append(a.status)
+    if a.review: q += " AND needs_review=1"
+    if a.search: q += " AND (name LIKE ? OR coalesce(tags,'') LIKE ? OR coalesce(notes,'') LIKE ?)"; p += [f"%{a.search}%"] * 3
+    for r in c.execute(q + " ORDER BY id", p):
+        d = row_dict(r)
+        extra = " | ".join(str(d[k]) for k in ("category", "status", "maker_id", "colours", "tags") if k in d and k not in ("status",) or (k == "status" and d.get(k) not in (None, "owned", "complete")))
+        print(f"{d['id']:6} {d['name']}" + (f"  [{extra}]" if extra else "") + ("  ?review" if d.get("needs_review") else ""))
+
+def cmd_queue(a):
+    """Enrichment queue: incomplete items ranked by how much they matter."""
+    c = db()
+    u = outfit_uses(c)
+    rows = [{**dict(r), "n_out": len({x["outfit_id"] for x in u.get(r["id"], []) if x["use"] == "primary"})} for r in c.execute(
+        "SELECT g.* FROM item_gaps g WHERE g.status IN ('owned','on_order','unknown') AND (g.missing!='' OR g.needs_review=1)")]
+    scored = sorted(rows, key=lambda r: -(r["n_out"] * 3 + r["needs_review"] * 2 + len(r["missing"].split())))
+    for r in scored[: a.limit]:
+        print(f"{r['id']:6} {r['name'][:40]:40} outfits:{r['n_out']} {'REVIEW ' if r['needs_review'] else ''}missing: {r['missing']}")
+    print(f"-- {len(rows)} items need attention")
+
+def merge_items(c, target, source):
+    """Merge item `source` into `target`, then delete `source`.
+    - fields empty on target are filled from source (attrs: missing keys only); target's own values always win
+    - photo links move across (target keeps its own hero/crop; source's hero becomes target's hero only if target has none)
+    - history, outfit slots, alternates and wear item-lists are re-pointed; a 'note' event records the merge"""
+    if target == source: raise ValueError("can't merge an item into itself")
+    t = c.execute("SELECT * FROM items WHERE id=?", (target,)).fetchone(); s = c.execute("SELECT * FROM items WHERE id=?", (source,)).fetchone()
+    if not t or not s: raise ValueError("no such item")
+    skip = {"id", "created_at", "updated_at", "needs_review", "attrs"}
+    filled = {k: s[k] for k in s.keys() if k not in skip and s[k] not in (None, "") and t[k] in (None, "")}
+    if t["maker_id"] or filled.get("maker_id"): filled.pop("maker_note", None)
+    ta = json.loads(t["attrs"]) if t["attrs"] else {}; sa = json.loads(s["attrs"]) if s["attrs"] else {}
+    new_attrs = {k: v for k, v in sa.items() if k not in ta and v not in (None, "")}
+    if new_attrs: filled["attrs"] = json.dumps({**ta, **new_attrs}, ensure_ascii=False)
+    if filled:
+        filled["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
+        c.execute(f"UPDATE items SET {', '.join(k + '=?' for k in filled)} WHERE id=?", (*filled.values(), target))
+    has_hero = c.execute("SELECT 1 FROM photo_links WHERE target_id=? AND role='hero'", (target,)).fetchone()
+    moved = 0
+    for uuid, role, crop in c.execute("SELECT uuid, role, crop FROM photo_links WHERE target_id=?", (source,)).fetchall():
+        if c.execute("SELECT 1 FROM photo_links WHERE uuid=? AND target_id=?", (uuid, target)).fetchone(): continue
+        if role == "hero" and has_hero: role = "ref"
+        c.execute("INSERT INTO photo_links(uuid,target_type,target_id,role,crop) VALUES(?,?,?,?,?)", (uuid, "item", target, role, crop)); moved += 1
+    c.execute("DELETE FROM photo_links WHERE target_id=?", (source,))
+    c.execute("UPDATE item_events SET item_id=? WHERE item_id=?", (target, source))
+    c.execute("UPDATE outfit_slots SET item_id=? WHERE item_id=?", (target, source))
+    # if both were in the same slot of one outfit, keep only the first of the now-identical slots
+    c.execute("""DELETE FROM outfit_slots WHERE item_id=? AND id NOT IN
+                 (SELECT min(id) FROM outfit_slots WHERE item_id=? GROUP BY outfit_id, slot)""", (target, target))
+    def swap(lst):
+        ids = [target if x == source else x for x in (lst or "").split(",") if x]
+        return ",".join(dict.fromkeys(ids)) or None
+    for sid, alt in c.execute("SELECT id, alternates FROM outfit_slots WHERE ','||coalesce(alternates,'')||',' LIKE ?", (f"%,{source},%",)).fetchall():
+        c.execute("UPDATE outfit_slots SET alternates=? WHERE id=?", (swap(alt), sid))
+    c.execute("UPDATE outfit_slots SET alternates=NULL WHERE item_id=? AND alternates=?", (target, target))  # don't list an item as its own alternate
+    for sid, wp in c.execute("SELECT id, with_parts FROM outfit_slots WHERE ','||coalesce(with_parts,'')||',' LIKE ?", (f"%,{source},%",)).fetchall():
+        c.execute("UPDATE outfit_slots SET with_parts=? WHERE id=?", (swap(wp), sid))
+    c.execute("UPDATE items SET part_of=? WHERE part_of=?", (target, source))
+    c.execute("UPDATE items SET part_of=NULL WHERE id=? AND part_of=?", (target, target))
+    for wid, items in c.execute("SELECT id, items FROM wears WHERE ','||coalesce(items,'')||',' LIKE ?", (f"%,{source},%",)).fetchall():
+        c.execute("UPDATE wears SET items=? WHERE id=?", (swap(items), wid))
+    c.execute("INSERT INTO item_events(item_id,date,kind,detail) VALUES(?,?,'note',?)",
+              (target, dt.date.today().isoformat(), f"merged duplicate {source} ({s['name']})" + (f"; took {', '.join(k for k in filled if k != 'updated_at')}" if filled else "")))
+    c.execute("DELETE FROM items WHERE id=?", (source,))
+    return {"target": target, "source": source, "filled": [k for k in filled if k != "updated_at"], "photos_moved": moved}
+
+def cmd_category(a):
+    c = db()
+    if a.op == "list": print("\n".join(categories(c))); return
+    if a.op == "add": set_categories(c, categories(c) + a.names); c.commit(); print("ok"); return
+    n = rename_category(c, a.names[0], a.names[1]); c.commit(); print(f"renamed; {n} item(s) updated")
+
+def cmd_dump(a):
+    c = db(); n = dump(c, a.out or DUMP); print(a.out or DUMP, n)
+def cmd_backup(a):
+    c = db(); h = backup(c, a.message or "catalog snapshot", os.environ.get("WARDROBE_COMMIT_TRAILER", "")); print(f"committed {h}" if h else "no changes (or database folder is not a git repo)")
+def cmd_restore(a):
+    out, v = restore(a.file, a.out); print(f"restored schema v{v} dump → {out}\nOpen it with WARDROBE_DATA, or swap it in for wardrobe.db while the app is closed.")
+
+def cmd_merge(a):
+    c = db(); r = merge_items(c, a.target, a.source); c.commit(); print(json.dumps(r))
+
+def cmd_log(a):
+    c = db(); c.execute("INSERT INTO item_events(item_id,date,kind,detail,event_id) VALUES(?,?,?,?,?)",
+                        (a.id, a.date or dt.date.today().isoformat(), a.kind, a.detail, a.event))
+    if a.kind in ("sold", "gifted", "retired", "lost", "lent"): c.execute("UPDATE items SET status=? WHERE id=?", (a.kind, a.id))
+    if a.kind in ("sold", "gifted"): c.execute("UPDATE items SET condition='passed on' WHERE id=?", (a.id,))
+    if a.kind == "retired": c.execute("UPDATE items SET condition='retired' WHERE id=?", (a.id,))
+    if a.kind in ("returned", "received"): c.execute("UPDATE items SET status='owned' WHERE id=?", (a.id,))
+    if a.kind == "damaged": c.execute("UPDATE items SET condition='damaged' WHERE id=?", (a.id,))
+    if a.kind == "repaired": c.execute("UPDATE items SET condition='repaired' WHERE id=?", (a.id,))
+    c.commit(); print("ok")
+
+def cmd_outfit(a):
+    c = db()
+    if a.op == "new":
+        i = next_id(c, "outfits"); c.execute("INSERT INTO outfits(id,name,status) VALUES(?,?,?)", (i, a.args[0], a.status or "complete"))
+        apply_fields(c, "outfits", i, a.args[1:]); c.commit(); print(i)
+    elif a.op == "slot":   # outfit slot O001 face W012   |   outfit slot O001 hands "want:black opera gloves"
+        oid, slot, what = a.args[:3]
+        if slot not in SLOTS: print(f"note: slot '{slot}' not in standard list", file=sys.stderr)
+        item, want = (None, what[5:]) if what.startswith("want:") else (what, None)
+        c.execute("INSERT INTO outfit_slots(outfit_id,slot,item_id,want,required,alternates,notes) VALUES(?,?,?,?,?,?,?)",
+                  (oid, slot, item, want, 0 if a.optional else 1, a.alt, a.notes)); c.commit(); print("ok")
+    elif a.op == "unslot":  # outfit unslot <slot row id>
+        c.execute("DELETE FROM outfit_slots WHERE id=?", (a.args[0],)); c.commit(); print("ok")
+    elif a.op == "variant":  # outfit variant O006 "Maid kitty — pink"   → new outfit inheriting O006's pieces
+        i = next_id(c, "outfits"); base = c.execute("SELECT status FROM outfits WHERE id=?", (a.args[0],)).fetchone()
+        if not base: sys.exit("no such outfit")
+        c.execute("INSERT INTO outfits(id,name,status,variant_of) VALUES(?,?,?,?)", (i, a.args[1] if len(a.args) > 1 else a.args[0] + " variant", base[0], a.args[0])); c.commit(); print(i)
+    elif a.op == "fill":    # outfit fill <slot row id> W012
+        c.execute("UPDATE outfit_slots SET item_id=? WHERE id=?", (a.args[1], a.args[0])); c.commit(); print("ok")
+
+def cmd_event(a):
+    c = db(); i = next_id(c, "events")
+    c.execute("INSERT INTO events(id,name) VALUES(?,?)", (i, a.name)); apply_fields(c, "events", i, a.set or []); c.commit(); print(i)
+
+def cmd_wear(a):
+    c = db(); items = a.items
+    if not items and a.outfit:
+        items = ",".join(dict.fromkeys(i for s in live_slots(c, a.outfit) for i in [s["item_id"], *(s["with_parts"] or "").split(",")] if i))
+    d = a.date or dt.date.today().isoformat()
+    c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
+              (a.outfit, a.event, d, items, a.worked, a.failed, a.notes))
+    for it in (items or "").split(","):
+        if it: c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (it, d, a.event, a.outfit))
+    c.commit(); print("ok")
+
+def cmd_link(a):
+    c = db()
+    for u in a.uuids:
+        c.execute("""INSERT INTO photo_links(uuid,target_type,target_id,role) VALUES(?,?,?,?)
+            ON CONFLICT(uuid,target_type,target_id) DO UPDATE SET role=excluded.role""", (u, table_for(a.target)[:-1], a.target, a.role))  # keeps crop
+    c.commit(); print("ok")
+
+# ---------- Photos.app (read-only) ----------
+APPLE_EPOCH = dt.datetime(2001, 1, 1)
+def cmd_photos_sync(a):
+    """Copy Photos.sqlite to a temp dir and index every asset that is in an album (all of its albums) or has a keyword.
+    --roots limits which top-level folders are indexed (default: the whole library)."""
+    lib = photos_lib(); tmp = tempfile.mkdtemp()
+    for f in ("Photos.sqlite", "Photos.sqlite-wal", "Photos.sqlite-shm"):
+        s = os.path.join(lib, "database", f)
+        if os.path.exists(s): shutil.copy(s, tmp)
+    p = sqlite3.connect(f"file:{tmp}/Photos.sqlite?mode=ro", uri=True)
+    jt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%ASSETS' ESCAPE '\\'")
+          if any(r[1].endswith("ALBUMS") for r in p.execute(f"PRAGMA table_info({t})"))][0]
+    jc = {r[1].split("_")[1].rstrip("0123456789") if False else r[1]: r[1] for r in p.execute(f"PRAGMA table_info({jt})")}
+    acol = [k for k in jc if k.endswith("ASSETS") and not k.startswith("Z_FOK")][0]; bcol = [k for k in jc if k.endswith("ALBUMS")][0]
+    kt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%KEYWORDS' ESCAPE '\\'")][0]
+    kcols = [r[1] for r in p.execute(f"PRAGMA table_info({kt})")]
+    alb = {r[0]: (r[1], r[2]) for r in p.execute("SELECT Z_PK,ZTITLE,ZPARENTFOLDER FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0")}
+    regular = {r[0] for r in p.execute("SELECT Z_PK FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0 AND ZKIND=2 AND ZTITLE IS NOT NULL")}
+    def path(pk):
+        out = []
+        while pk in alb and alb[pk][0]: out.append(alb[pk][0].replace("/", "\u2215")); pk = alb[pk][1]  # '/' inside a title → '∕' so paths stay unambiguous
+        return "/".join(reversed(out))
+    roots = tuple(a.roots or [""])
+    kw = {}
+    for uuid, k in p.execute(f"""SELECT a.ZUUID, k.ZTITLE FROM {kt} j JOIN ZKEYWORD k ON k.Z_PK=j.{kcols[1]}
+            JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.Z_PK=j.{kcols[0]} JOIN ZASSET a ON a.Z_PK=aa.ZASSET"""):
+        if k != "Photo Stream": kw.setdefault(uuid, []).append(k)
+    member = {}                                     # asset pk → every album path it is in
+    for apk, bpk in p.execute(f"SELECT {acol},{bcol} FROM {jt}"):
+        if bpk not in regular: continue
+        pa = path(bpk)
+        if pa and pa.startswith(roots): member.setdefault(apk, set()).add(pa)
+    pref = tuple(settings()["photos"]["primary_album_prefixes"])   # albums under these folders win for display
+    primary = lambda s: sorted(s, key=lambda x: (not (pref and x.startswith(pref)), x.lower()))[0]
+    assets = {k: primary(v) for k, v in member.items()}
+    c = db(); n = 0
+    c.execute("DELETE FROM photo_albums")              # rebuilt from scratch each sync (albums get renamed / emptied)
+    for r in p.execute("SELECT Z_PK,ZUUID,ZDATECREATED,ZFILENAME,ZDIRECTORY,ZKIND,ZFAVORITE FROM ZASSET WHERE ZTRASHEDSTATE=0"):
+        pk, uuid, created, fn, d, kind, fav = r
+        if pk not in assets and uuid not in kw: continue
+        taken = (APPLE_EPOCH + dt.timedelta(seconds=created)).isoformat(timespec="seconds") if created else None
+        c.execute("""INSERT INTO photos(uuid,album,taken,filename,kind,keywords,original_rel,favorite) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(uuid) DO UPDATE SET album=excluded.album,keywords=excluded.keywords,favorite=excluded.favorite""",
+                  (uuid, assets.get(pk), taken, fn, "video" if kind == 1 else "photo", ",".join(kw.get(uuid, [])) or None,
+                   f"originals/{d}/{fn}" if d else None, fav)); n += 1
+        for pa in member.get(pk, ()): c.execute("INSERT OR IGNORE INTO photo_albums VALUES(?,?)", (uuid, pa))
+    c.execute("UPDATE photos SET album=NULL WHERE album IS NOT NULL AND uuid NOT IN (SELECT uuid FROM photo_albums)")
+    c.commit(); shutil.rmtree(tmp)
+    print(f"indexed {n} assets in {c.execute('SELECT count(DISTINCT album) FROM photo_albums').fetchone()[0]} albums")
+
+def thumb_path(lib, uuid, orig_rel):
+    for pat in (f"resources/derivatives/{uuid[0]}/{uuid}_1_105_c.jpeg", f"resources/derivatives/{uuid[0]}/{uuid}_1_1*.jpeg",
+                f"resources/derivatives/masters/{uuid[0]}/{uuid}*.jpeg"):
+        g = glob.glob(os.path.join(lib, pat))
+        if g: return g[0]
+    if orig_rel and orig_rel.lower().endswith((".jpg", ".jpeg", ".png")) and os.path.exists(os.path.join(lib, orig_rel)):
+        return os.path.join(lib, orig_rel)
+
+def cmd_sheet(a):
+    """Contact sheet (numbered grid) for an album substring, an item/outfit id, or a keyword."""
+    from PIL import Image, ImageDraw, ImageOps
+    c = db(); lib = photos_lib()
+    if a.key[:1] in "WOE" and a.key[1:].isdigit():
+        rows = c.execute("SELECT p.* FROM photos p JOIN photo_links l ON l.uuid=p.uuid WHERE l.target_id=? ORDER BY taken", (a.key,)).fetchall()
+    elif a.keyword:
+        rows = c.execute("SELECT * FROM photos WHERE ','||keywords||',' LIKE ? AND kind='photo' ORDER BY taken", (f"%,{a.key},%",)).fetchall()
+    else:
+        rows = c.execute("SELECT * FROM photos p WHERE kind='photo' AND EXISTS (SELECT 1 FROM photo_albums pa WHERE pa.uuid=p.uuid AND pa.album LIKE ?) ORDER BY taken", (f"%{a.key}%",)).fetchall()
+    if a.favorites: rows = [r for r in rows if r["favorite"]] or rows
+    if len(rows) > a.n:  # spread evenly across the set
+        step = len(rows) / a.n; rows = [rows[int(i * step)] for i in range(a.n)]
+    tiles, legend = [], []
+    for r in rows:
+        tp = thumb_path(lib, r["uuid"], r["original_rel"])
+        if not tp: continue
+        im = ImageOps.exif_transpose(Image.open(tp)).convert("RGB"); im.thumbnail((a.size, a.size))
+        tile = Image.new("RGB", (a.size, a.size), "white"); tile.paste(im, ((a.size - im.width) // 2, (a.size - im.height) // 2))
+        ImageDraw.Draw(tile).rectangle([0, 0, 34, 22], fill="black"); ImageDraw.Draw(tile).text((4, 4), str(len(tiles) + 1), fill="white")
+        tiles.append(tile); legend.append(f"{len(tiles)}\t{r['uuid']}\t{r['taken']}\t{r['album']}\t{r['keywords'] or ''}")
+    if not tiles: sys.exit("no thumbnails found")
+    colsn = min(a.cols, len(tiles)); rowsn = (len(tiles) + colsn - 1) // colsn
+    sheet = Image.new("RGB", (colsn * a.size, rowsn * a.size), "white")
+    for i, t in enumerate(tiles): sheet.paste(t, ((i % colsn) * a.size, (i // colsn) * a.size))
+    safe = "".join(ch if ch.isalnum() else "_" for ch in a.key)[:60]
+    os.makedirs(os.path.join(DATA, "contact-sheets"), exist_ok=True)
+    out = os.path.join(DATA, "contact-sheets", f"{safe}.jpg"); sheet.save(out, quality=82)
+    open(out[:-4] + ".tsv", "w").write("\n".join(legend) + "\n"); print(out)
+
+# ---------- views ----------
+def cmd_export(a):
+    c = db(); L = [f"# Wardrobe catalog — exported {dt.date.today()}", ""]
+    L.append("## Outfits"); 
+    for o in c.execute("SELECT * FROM outfits ORDER BY status, id"):
+        L.append(f"\n### {o['id']} {o['name']}  _{o['status']}_" + ("  ⚠ review" if o["needs_review"] else ""))
+        if o["concept"]: L.append(o["concept"])
+        if o["variant_of"]: L.append(f"_variant of {o['variant_of']}_")
+        nm = lambda i: (c.execute("SELECT name FROM items WHERE id=?", (i,)).fetchone() or [""])[0]
+        for s in effective_slots(c, o["id"]):
+            tag = {"inherited": " ·inherited", "override": " ·swapped", "removed": " ·REMOVED"}.get(s["origin"], "")
+            L.append(f"- **{s['slot']}**: " + (f"{s['item_id']} {nm(s['item_id'])}" if s["item_id"] else f"_gap — {s['want']}_") + ("" if s["required"] else " (optional)") +
+                     (f" + parts {s['with_parts']}" if s["with_parts"] else "") + tag)
+    L.append("\n## Items")
+    for cat, in c.execute("SELECT DISTINCT coalesce(category,'(uncategorised)') FROM items ORDER BY 1"):
+        L.append(f"\n### {cat}")
+        for r in c.execute("SELECT i.*, g.missing FROM items i JOIN item_gaps g ON g.id=i.id WHERE coalesce(i.category,'(uncategorised)')=? ORDER BY i.id", (cat,)):
+            bits = [x for x in (r["maker_id"], r["colours"], r["status"] if r["status"] != "owned" else None) if x]
+            L.append(f"- {r['id']} **{r['name']}**" + (f" — {', '.join(bits)}" if bits else "") + (f" (part of {r['part_of']}{': ' + r['part_role'] if r['part_role'] else ''})" if r["part_of"] else "") + ("  ⚠" if r["needs_review"] else ""))
+    os.makedirs(os.path.join(DATA, "exports"), exist_ok=True)
+    out = os.path.join(DATA, "exports", "catalog.md"); open(out, "w").write("\n".join(L) + "\n"); print(out)
+
+def cmd_check(a):
+    c = db(); issues = find_issues(c)
+    for x in issues:
+        tgt = x.get("outfit_id") or x.get("item_id") or ""
+        print(f"[{x['severity']}] {ISSUE_KINDS[x['kind']][1]}: {tgt} {x['text']}" + (f"  (also affects {', '.join(x['affects'])})" if x.get("affects") else ""))
+    n = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("items", "outfits", "events", "makers", "photos", "photo_links")}
+    print(json.dumps(n), "problems:", sum(x["severity"] == "problem" for x in issues), "warnings:", sum(x["severity"] == "warning" for x in issues))
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__); sp = ap.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("init")
+    p = sp.add_parser("add", help="quick-add items: add 'name' ['name2'...] [--set field=value ...]"); p.add_argument("names", nargs="+"); p.add_argument("--set", nargs="*"); p.add_argument("--review", action="store_true")
+    p = sp.add_parser("set", help="set ID field=value [attrs.key=value]"); p.add_argument("id"); p.add_argument("fields", nargs="+")
+    p = sp.add_parser("show"); p.add_argument("id")
+    p = sp.add_parser("list"); p.add_argument("what", nargs="?", default="items", choices=["items", "outfits", "events", "makers"])
+    p.add_argument("--category"); p.add_argument("--status"); p.add_argument("--search"); p.add_argument("--review", action="store_true")
+    p = sp.add_parser("queue", help="enrichment queue"); p.add_argument("--limit", type=int, default=20)
+    p = sp.add_parser("log", help="log ID kind [detail]"); p.add_argument("id"); p.add_argument("kind"); p.add_argument("detail", nargs="?"); p.add_argument("--date"); p.add_argument("--event")
+    p = sp.add_parser("outfit", help="outfit new NAME [f=v..] | slot OID SLOT ITEM|want:desc | fill SLOTROW ITEM | unslot SLOTROW")
+    p.add_argument("op", choices=["new", "slot", "fill", "unslot", "variant"]); p.add_argument("args", nargs="+"); p.add_argument("--status"); p.add_argument("--optional", action="store_true"); p.add_argument("--alt"); p.add_argument("--notes")
+    p = sp.add_parser("event"); p.add_argument("name"); p.add_argument("--set", nargs="*")
+    p = sp.add_parser("wear"); p.add_argument("--outfit"); p.add_argument("--event"); p.add_argument("--date"); p.add_argument("--items"); p.add_argument("--worked"); p.add_argument("--failed"); p.add_argument("--notes")
+    p = sp.add_parser("link", help="link TARGET_ID uuid [uuid...] --role ref|hero|detail|damage"); p.add_argument("target"); p.add_argument("uuids", nargs="+"); p.add_argument("--role", default="ref")
+    p = sp.add_parser("photos-sync"); p.add_argument("--roots", nargs="*", default=[])
+    p = sp.add_parser("sheet"); p.add_argument("key"); p.add_argument("--keyword", action="store_true"); p.add_argument("--favorites", action="store_true")
+    p.add_argument("--n", type=int, default=16); p.add_argument("--cols", type=int, default=4); p.add_argument("--size", type=int, default=360)
+    p = sp.add_parser("merge", help="merge TARGET SOURCE: fold duplicate SOURCE into TARGET, delete SOURCE"); p.add_argument("target"); p.add_argument("source")
+    p = sp.add_parser("category", help="category rename OLD NEW | add NAME | list"); p.add_argument("op", choices=["rename", "add", "list"]); p.add_argument("names", nargs="*")
+    p = sp.add_parser("dump", help="write the catalog to database/catalog.sql (or --out)"); p.add_argument("--out")
+    p = sp.add_parser("backup", help="dump + commit to the database git repo"); p.add_argument("-m", "--message")
+    p = sp.add_parser("restore", help="build a new .db from a dump (live db untouched)"); p.add_argument("file"); p.add_argument("--out")
+    sp.add_parser("export"); sp.add_parser("check")
+    a = ap.parse_args(); globals()["cmd_" + a.cmd.replace("-", "_")](a)
+
+if __name__ == "__main__": main()

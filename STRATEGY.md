@@ -1,0 +1,90 @@
+# Wardrobe Catalog — Strategy
+
+**Audience:** future Claude sessions (and the owner, re-orienting). Read this first, then **`../database/PERSONAL.md`**
+if it exists — who the owner is, their style vocabulary, related private libraries and their Photos conventions live there,
+not in this repo. This repo is code only; keep personal details and data out of it.
+
+## What lives here
+```
+~/Documents/wardrobe/
+├── app/                   ← SOURCE CODE — its own git repo
+│   ├── STRATEGY.md        ← this file
+│   ├── wardrobe.py        ← CLI + all model logic (stdlib; Pillow only for contact sheets). `python3 wardrobe.py -h`
+│   ├── serve.py           ← local web app: JSON API + static/index.html, 127.0.0.1:47615 (next free port if taken)
+│   ├── static/index.html  ← browser/editor UI (vanilla JS, no build, no network)
+│   ├── schema.sql         ← schema for a fresh database (existing ones are upgraded by migrate() in wardrobe.py)
+│   └── Wardrobe.command   ← double-click: starts the app and opens it
+└── database/              ← DATA — a separate git repo (never mix code and data)
+    ├── PERSONAL.md        ← owner, tone, conventions, standing preferences (read after this file)
+    ├── settings.json      ← per-user app defaults (see Settings); optional
+    ├── wardrobe.db        ← live SQLite catalog, journal_mode=PERSIST (the -journal file is expected). NOT committed.
+    ├── catalog.sql        ← text dump of the catalog — this is what's committed (see Backups)
+    ├── cache/             ← thumbnails converted with sips, crop working files (rebuildable, ignored)
+    ├── contact-sheets/    ← generated photo grids + .tsv legends (ignored)
+    └── exports/catalog.md ← human-readable dump (ignored)
+```
+The app finds its data at `../database` relative to wardrobe.py; override with `WARDROBE_DATA=/path`.
+
+## Backups (database repo)
+- `wardrobe.py backup -m "what changed"` writes `catalog.sql` and commits it to the database repo (no-op if nothing changed).
+  Do this after any batch change. The app also snapshots on every start, and wardrobe.py snapshots automatically
+  **before any schema upgrade**.
+- Each dump is versioned against the schema: its header records `schema_version` and the `app_commit` that wrote it, and it
+  contains the full CREATE statements for that schema. The first commit at each schema version is tagged `schema-vN`; commit
+  messages end with `schema vN · app <commit>`.
+- Dumps skip the rows of `photos` / `photo_albums` (the Photos index; rebuild with `photos-sync`). Everything the user entered —
+  items, outfits, slots, events, makers, history, wears, photo links and crops — is included.
+- Going back in time: `git -C database log` / `git -C database show <commit>:catalog.sql > /tmp/old.sql`, then
+  `wardrobe.py restore /tmp/old.sql` builds a NEW database (the live one is never touched); newer code upgrades older schemas.
+  To run exactly the matching code, check out `app` at the recorded app commit. Swap a restored db in only while the app is closed.
+- Code changes are committed to the app repo separately; never commit data there.
+
+## Model
+- **items** (W###) — a physical piece. Only `name` is required. `needs_review=1` = Claude guessed; confirm with user before relying on it. `attrs` JSON holds category-specific extras (kig: character, eyes, vision, case dims).
+- **item_events** — append-only ledger: ordered/received/worn/damaged/repaired/lent/sold/retired. `wardrobe.py log` updates status/condition as a side effect.
+- **outfits** (O###) — status concept|partial|complete|retired. **outfit_slots** hold item_id OR a `want` text (= a gap). `alternates` = substitutes (the basis of travel backups).
+- **events** (E###) — events, shoots, outings, trips (`parent_id` for nights within a trip; `luggage` JSON for bag limits).
+- **wears** — what was actually worn where, and what worked / failed. This is the memory of "what works"; weight it heavily when suggesting.
+- **Outfit variants** (schema v3) — `outfits.variant_of` points at a base outfit. A variant inherits the base's pieces live; its own `outfit_slots` rows are either
+  additions, overrides (`base_slot_id` = the base row replaced) or removals (`base_slot_id` + `removed=1`). Always read pieces through `effective_slots()` /
+  `live_slots()` and usage through `outfit_uses()` in wardrobe.py — raw `outfit_slots` queries miss inherited pieces. Variants can nest; `detach_variant()`
+  flattens one; `attach_variant()` turns a standalone outfit into a variant keeping only its differences. CLI: `outfit variant O008 "name"`.
+- **Item parts** (schema v3) — `items.part_of` + `part_role` (faceplate, attachment, wig, eyes, ears…): alternate faceplates/attachments of a kig mask, a helmet's ears, etc.
+  A slot's `with_parts` lists which parts are fitted for that look; packing should include fitted parts.
+- **Issues** — `find_issues()` in wardrobe.py is the single source of "what needs fixing" (pieces no longer owned, damaged/lent pieces, stale backups
+  and fitted parts, gaps in 'complete' outfits, empty outfits, duplicate pieces, broken variant/part links, unknown makers, review flags). Variant-aware:
+  an inherited problem is reported once, on the outfit that owns the row. Retired outfits are skipped. Shown in the app's Issues tab (with one-click
+  fixes) and by `wardrobe.py check`. Run it after any batch change and before trip packing.
+- **photo_links.crop** (schema v2) — optional JSON [x,y,w,h] as 0-1 fractions; a 3:4 area used when that photo is the record's thumbnail. Migrated automatically by `wardrobe.db()`.
+- **photo_albums** (schema v4) — every album each photo is in (a photo is often in several). Filter by album through this table; `photos.album` is only the primary one, for display.
+- **photos / photo_links** — read-only index of Photos.app (every album in the library, plus keyworded assets). Photos is never written to.
+
+## Photos
+- The owner's album and keyword conventions (how a shoot album maps to an outfit, an event album to wears, per-piece albums)
+  are in `../database/PERSONAL.md`.
+- New photos land via iCloud; re-run `wardrobe.py photos-sync` (copies Photos.sqlite to a temp dir; safe while Photos is open),
+  or use ⟳ Sync from Photos in the app. Every album is indexed; a photo's "primary" album (for display) prefers the folders in
+  `settings.json` → `photos.primary_album_prefixes`.
+
+## Settings (`../database/settings.json`, optional)
+Per-user defaults the code reads through `wardrobe.settings()`; anything missing falls back to neutral defaults.
+- `photos.primary_album_prefixes` — album paths to prefer as a photo's primary album (e.g. `["Costumes/"]`).
+- `photos.default_open_folders` — folders open in the photo browser until the user has opened/closed folders themselves.
+
+## Workflows
+- **Quick add:** `add "name" "name" … [--set category=… colours=…] [--review]`.
+- **Flesh out:** `queue` ranks incomplete items (outfit usage > review flag > missing fields). Session mode: walk the queue, ask for weight (luggage scale), packed size, storage spot, condition; `sheet W###` to see linked photos.
+- **From photos:** `sheet "<album substring>" --favorites` → look → create/link items & outfits; `link <ID> <uuid…> --role hero`.
+- **Outfits / travel / shopping:** see the wardrobe skills.
+
+## Browser app
+`python3 app/serve.py` (or double-click app/Wardrobe.command) → http://localhost:47615. Views: Items, Outfits, Events, Photos,
+Queue, Issues, Lists (makers + categories).
+Edits save on change (no Save button); deep links like `#items:W007`. The CLI and the app share wardrobe.db, so either can be used at any time.
+Terminal needs Full Disk Access to read the Photos library (thumbnails, sync); without it everything else still works.
+API is plain JSON under /api (see ROUTES in serve.py), so Claude can also use it while the app runs.
+
+## Gotchas
+- SQLite stays in PERSIST journal mode (the device shell historically couldn't delete files; harmless on macOS).
+- Some shoots have HEIC originals with no JPEG derivative → `sheet` reports "no thumbnails"; convert on demand if needed.
+- Records with `needs_review=1` are Claude's guesses (early imports from photos); confirm with the owner before relying on them.
