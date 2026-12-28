@@ -17,7 +17,9 @@ CATEGORIES = ["catsuit", "bodysuit", "dress", "top", "bottom", "skirt", "jacket"
               "faceplate", "attachment", "eyes", "case"]
 PART_ROLES = ["attachment", "faceplate", "wig", "eyes", "ears", "hair accessory", "lining", "case", "accessory", "other"]
 SLOTS = ["base", "underlayer", "shaping", "padding", "dress", "top", "bottom", "outer", "hands", "legs",
-         "feet", "head", "face", "wig", "ears", "neck", "accessory", "prop", "tech"]
+         "feet", "head", "face", "wig", "ears", "neck", "accessory", "tech"]
+SLOT_ALIASES = {"prop": "accessory"}   # retired slot names → what they became (applied on open and on write)
+def norm_slot(x): return SLOT_ALIASES.get(x, x)
 PREFIX = {"items": "W", "outfits": "O", "events": "E", "item_groups": "G"}
 
 ITEM_GAPS_VIEW = """CREATE VIEW IF NOT EXISTS item_gaps AS
@@ -189,6 +191,8 @@ def migrate(c):
         c.execute("ALTER TABLE outfit_slots ADD COLUMN group_id TEXT REFERENCES item_groups(id)")
         c.execute("ALTER TABLE outfit_slots ADD COLUMN pinned INTEGER DEFAULT 0")
         c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','6')"); c.commit()
+    for old, new in SLOT_ALIASES.items():          # data clean-up, not a schema change
+        if c.execute("UPDATE outfit_slots SET slot=? WHERE slot=?", (new, old)).rowcount: c.commit()
 
 # ---------- variants & parts ----------
 def effective_slots(c, oid, _seen=None):
@@ -574,7 +578,7 @@ def cmd_outfit(a):
         i = next_id(c, "outfits"); c.execute("INSERT INTO outfits(id,name,status) VALUES(?,?,?)", (i, a.args[0], a.status or "complete"))
         apply_fields(c, "outfits", i, a.args[1:]); c.commit(); print(i)
     elif a.op == "slot":   # outfit slot O001 face W012   |   outfit slot O001 hands "want:black opera gloves"
-        oid, slot, what = a.args[:3]
+        oid, slot, what = a.args[:3]; slot = norm_slot(slot)
         if slot not in SLOTS: print(f"note: slot '{slot}' not in standard list", file=sys.stderr)
         item, want = (None, what[5:]) if what.startswith("want:") else (what, None)
         grp = None

@@ -273,6 +273,7 @@ def outfit_delete(c, q, b, oid):
 def as_slot_fill(b):
     """The pickers return W… or G…: a G… in item_id means 'any of that group'."""
     if str(b.get("item_id") or "").upper().startswith("G"): b = {**b, "group_id": b["item_id"].upper(), "item_id": None}
+    if b.get("slot"): b = {**b, "slot": W.norm_slot(b["slot"])}
     return b
 def slot_create(c, q, b, oid):
     b = as_slot_fill(b)

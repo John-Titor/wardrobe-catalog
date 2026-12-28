@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS outfits (
 CREATE TABLE IF NOT EXISTS outfit_slots (
   id INTEGER PRIMARY KEY,
   outfit_id TEXT NOT NULL REFERENCES outfits(id),
-  slot TEXT NOT NULL,             -- base|underlayer|shaping|padding|dress|top|bottom|outer|hands|legs|feet|head|face|wig|ears|neck|accessory|prop|tech
+  slot TEXT NOT NULL,             -- base|underlayer|shaping|padding|dress|top|bottom|outer|hands|legs|feet|head|face|wig|ears|neck|accessory|tech  (old 'prop' → accessory)
   item_id TEXT REFERENCES items(id),   -- NULL = gap
   want TEXT,                      -- description when item_id is NULL (the gap)
   required INTEGER DEFAULT 1,

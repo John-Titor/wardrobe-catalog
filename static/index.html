@@ -1137,7 +1137,7 @@ async function viewMakers() {
 function openModal(content) { const m = $("#modal"); m.className = ""; m.replaceChildren(content); m.onclick = e => { if (e.target === m) closeModal(); }; }
 function closeModal() { $("#modal").className = "hidden"; $("#modal").replaceChildren(); }
 const SLOT_CATEGORY = { base: "catsuit", underlayer: "underlayer", shaping: "corset", padding: "padding", dress: "dress", top: "top", bottom: "bottom",
-  outer: "jacket", hands: "gloves", legs: "stockings", feet: "boots", head: "hood", face: "mask-other", wig: "wig", ears: "ears", neck: "collar", accessory: "accessory", prop: "prop", tech: "tech" };
+  outer: "jacket", hands: "gloves", legs: "stockings", feet: "boots", head: "hood", face: "mask-other", wig: "wig", ears: "ears", neck: "collar", accessory: "accessory", tech: "tech" };
 async function newItem(name, slot) {
   name = (name || prompt("New item name") || "").trim(); if (!name) return null;
   let cat = SLOT_CATEGORY[slot]; const ren = META.category_renames || {};
