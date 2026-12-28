@@ -768,7 +768,7 @@ function wearsSection(wears, base, reload, slots = []) {
   const ev = select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => {   // dated events set the date; undated (recurring) ones leave it for you to fill in
     const d = evDate(e.target.value);
     if (d) date.value = d; else if (e.target.value) { date.focus(); date.select(); toast("this event has no date — check the wear's date"); } }, "(no event)"),
-    worked = h("input", { placeholder: "what worked" }), failed = h("input", { placeholder: "what failed / broke" });
+    worked = h("input", { placeholder: "what worked", style: "flex:1;width:auto" }), failed = h("input", { placeholder: "what failed / broke", style: "flex:1;width:auto" });
   let outfitSel = null;
   if (!base.outfit_id) outfitSel = h("input", { placeholder: "outfit id (O…)", style: "width:90px" });
   return section(`Worn (${wears.length})`, h("div", { class: "list" }, wears.map(w => h("div", { class: "row small" },
@@ -779,12 +779,14 @@ function wearsSection(wears, base, reload, slots = []) {
       h("input", { placeholder: "worked", value: w.worked || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { worked: e.target.value }).then(() => toast("saved")) }),
       h("input", { placeholder: "failed", value: w.failed || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { failed: e.target.value }).then(() => toast("saved")) })),
     h("button", { class: "sm", onclick: async () => { if (confirm("Delete this wear record?")) { await api("DELETE", "/api/wears/" + w.id); reload(); } } }, "✕"))),
-    h("div", { class: "row" }, outfitSel, base.outfit_id ? ev : null, date, h("div", { class: "grow", style: "display:flex;flex-direction:column;gap:4px" }, worked, failed,
-        choosers.length ? h("div", { class: "small muted", title: "Optional: which piece of each interchangeable group you wore" }, "Which piece (optional): ", choosers.map(([, sel]) => sel)) : null),
+    h("div", { class: "row", style: "flex-wrap:wrap" }, outfitSel, base.outfit_id ? ev : null, date, h("span", { class: "grow" }),
       h("button", { class: "sm pri", onclick: async () => {
         const choose = Object.fromEntries(choosers.filter(([, sel]) => sel.value).map(([s, sel]) => [String(s.id), sel.value]));
         await api("POST", "/api/wears", { outfit_id: base.outfit_id || outfitSel.value, event_id: base.event_id || ev.value, date: date.value, worked: worked.value, failed: failed.value, choose });
-        toast("logged — each piece gets a 'worn' entry"); reload(); } }, "Log wear"))));
+        toast("logged — each piece gets a 'worn' entry"); reload(); } }, "Log wear"),
+      h("div", { style: "flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap" },
+        h("div", { style: "flex:1 1 220px;display:flex" }, worked), h("div", { style: "flex:1 1 220px;display:flex" }, failed)),
+      choosers.length ? h("div", { class: "small muted", style: "flex-basis:100%", title: "Optional: which piece of each interchangeable group you wore" }, "Which piece (optional): ", choosers.map(([, sel]) => sel)) : null)));
 }
 
 // ---------- events ----------
