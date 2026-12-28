@@ -1,0 +1,22 @@
+;; Sandbox profile for the wardrobe server (macOS sandbox-exec).
+;; Wardrobe.command applies it; params are passed with -D and must be real (symlink-free) paths:
+;;   DATA = the database folder (the only place the server may change anything)
+;;   TMP  = this user's private temp area, e.g. /private/var/folders/xx/yyyy (Photos sync copies Photos.sqlite here)
+;; Reads are not restricted (the server reads the Photos library and system frameworks).
+(version 1)
+(allow default)
+
+;; --- files: no writes anywhere except the data folder and the user's temp area
+(deny file-write*)
+(allow file-write*
+  (subpath (param "DATA"))
+  (subpath (param "TMP"))
+  (literal "/dev/null")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/tty")
+  (regex #"^/dev/fd/"))
+
+;; --- network: localhost only (the browser talking to the server, and the "already running?" check)
+(deny network*)
+(allow network* (local ip "localhost:*"))
+(allow network* (remote ip "localhost:*"))

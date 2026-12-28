@@ -565,6 +565,10 @@ if __name__ == "__main__":
     if not srv: sys.exit(f"No free port in {PORT}-{PORT+9}; set WARDROBE_PORT")
     url = f"http://localhost:{srv.server_address[1]}/"; print(f"Wardrobe → {url}  (Ctrl-C or close this window to stop)")
     print(f"  data: {W.DATA}")
+    probe = os.path.join(HERE, ".sandbox-probe")      # a write outside the data folder should be refused
+    try:
+        open(probe, "w").close(); os.remove(probe); print("  ⚠ sandbox: OFF — the server can write anywhere you can")
+    except OSError: print("  sandbox: on — writes limited to the data folder, network to localhost")
     try:   # record edits made since the last snapshot
         c = W.db(); h = W.backup(c, "snapshot at app start"); c.close()
         if h: print(f"  database snapshot committed: {h}")

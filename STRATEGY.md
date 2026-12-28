@@ -13,7 +13,9 @@ not in this repo. This repo is code only; keep personal details and data out of 
 │   ├── serve.py           ← local web app: JSON API + static/index.html, 127.0.0.1:47615 (next free port if taken)
 │   ├── static/index.html  ← browser/editor UI (vanilla JS, no build, no network)
 │   ├── schema.sql         ← schema for a fresh database (existing ones are upgraded by migrate() in wardrobe.py)
-│   └── Wardrobe.command   ← double-click: starts the app and opens it
+│   ├── Wardrobe.command   ← double-click: starts the app (inside the wardrobe.sb sandbox) and opens it
+│   ├── wardrobe.sb        ← macOS sandbox profile: writes only to the data folder + user temp, network only to localhost
+│   └── test-sandbox.sh    ← run in Terminal to verify the sandbox (allowed vs blocked actions)
 └── database/              ← DATA — a separate git repo (never mix code and data)
     ├── PERSONAL.md        ← owner, tone, conventions, standing preferences (read after this file)
     ├── settings.json      ← per-user app defaults (see Settings); optional
@@ -83,6 +85,13 @@ Queue, Issues, Lists (makers + categories).
 Edits save on change (no Save button); deep links like `#items:W007`. The CLI and the app share wardrobe.db, so either can be used at any time.
 Terminal needs Full Disk Access to read the Photos library (thumbnails, sync); without it everything else still works.
 API is plain JSON under /api (see ROUTES in serve.py), so Claude can also use it while the app runs.
+
+## Sandbox
+`Wardrobe.command` runs the server under `sandbox-exec -f wardrobe.sb`: file writes are limited to the data folder and the
+user's private temp area (Photos sync copies Photos.sqlite there), and network to localhost. Reads are unrestricted (Photos
+library, system). Children (git, sips, `open`) inherit it. The server prints "sandbox: on" at startup; `WARDROBE_NO_SANDBOX=1`
+disables it. sandbox-exec can't start inside another sandbox, so test with `./test-sandbox.sh` from Terminal.
+Running `python3 serve.py` directly (and the CLI) is not sandboxed.
 
 ## Gotchas
 - SQLite stays in PERSIST journal mode (the device shell historically couldn't delete files; harmless on macOS).
