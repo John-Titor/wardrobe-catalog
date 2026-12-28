@@ -662,7 +662,7 @@ function slotsSection(rec, draw) {
   const itemLine = s => s.item_id ? [h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.item_id; } }, s.item_id + " " + s.item_name),
       s.item_review ? h("span", { class: "chip warn", style: "margin-left:6px" }, "review") : null,
       s.item_status && s.item_status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_status) : null,
-      ["damaged", "retired", "passed on"].includes(s.item_condition) ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null]
+      ["damaged", "retired", "passed on"].includes(s.item_condition) && s.item_condition !== s.item_status ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null]
     : h("span", { class: "chip warn" }, "gap — " + (s.want || "?"));
   const inheritedRow = s => h("div", { class: "row inh", title: `Inherited from ${s.from_outfit}; changes there show up here` },
     h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
@@ -684,7 +684,7 @@ function slotsSection(rec, draw) {
       s.item_id ? h("div", {}, h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.item_id; } }, s.item_id + " " + s.item_name),
         s.item_review ? h("span", { class: "chip warn", style: "margin-left:6px" }, "review") : null,
         s.item_status && s.item_status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_status) : null,
-        ["damaged", "retired", "passed on"].includes(s.item_condition) ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null)
+        ["damaged", "retired", "passed on"].includes(s.item_condition) && s.item_condition !== s.item_status ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_condition) : null)
         : h("input", { placeholder: "gap — what's wanted", value: s.want || "", onchange: e => upd(s.id, { want: e.target.value }) }),
       s.origin === "override" ? h("div", { class: "small muted", style: "margin-top:3px" }, "↳ in this variant, replaces ",
         s.replaces?.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.replaces.item_id; } }, s.replaces.item_id + " " + s.replaces.item_name) : "gap", s.item_id === s.replaces?.item_id ? " (customised)" : "") : null,
