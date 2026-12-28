@@ -552,9 +552,17 @@ function photosSection(rec, ttype, reload) {
     h("button", { class: "sm", onclick: () => photoPicker(rec.id, reload) }, "+ Add from Photos"), selectBtn),
     rec.photos.length ? [bar, g] : h("div", { class: "muted small" }, "No photos linked."));
 }
+// ---- event + date pickers shared by the wear and history forms ----
+const evDate = id => fmtDate(META.events.find(e => e.id === id)?.start_date);
+const localToday = () => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };   // local date, not UTC
+function eventPicker(date) {   // dated events set the date; undated (recurring) ones leave it for you to fill in
+  return select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => {
+    const d = evDate(e.target.value);
+    if (d) date.value = d; else if (e.target.value) { date.focus(); date.select(); toast("this event has no date — check the date"); } }, "(no event)");
+}
 function historySection(rec, reload) {
-  const kind = select(META.event_kinds, "note", null, null), date = h("input", { placeholder: "YYYY-MM-DD", value: new Date().toISOString().slice(0, 10), style: "width:110px" }),
-    detail = h("input", { placeholder: "detail", class: "grow" }), ev = select(META.events.map(e => [e.id, e.name]), "", null, "(no event)");
+  const kind = select(META.event_kinds, "note", null, null), date = h("input", { placeholder: "YYYY-MM-DD", value: localToday(), style: "width:110px" }),
+    detail = h("input", { placeholder: "detail", class: "grow" }), ev = eventPicker(date);
   return section("History",
     h("div", { class: "list" }, rec.history.map(e => h("div", { class: "row small" }, h("span", { class: "id", style: "width:70px" }, e.date || "?"),
       h("span", { class: "chip" + (["damaged", "lost"].includes(e.kind) ? " bad" : "") }, e.kind), h("span", { class: "grow" }, e.detail || "", e.event_id ? h("span", { class: "muted" }, " · " + e.event_id) : null),
@@ -761,12 +769,8 @@ function wearsSection(wears, base, reload, slots = []) {
   const choosers = gslots.map(s => [s, select(s.group.members.filter(m => m.available).map(m => [m.id, m.id + " " + m.name]), "", null, `${s.slot}: one of ${s.group.name} (not recorded)`)]);
   const wornNames = w => (w.items || "").split(",").filter(x => x.startsWith("G") || gslots.some(s => s.group.members.some(m => m.id === x)))
     .map(x => x.startsWith("G") ? "any " + ((META.groups || []).find(g => g.id === x)?.name || x) : x + " " + (ITEM_IX[x]?.name || "")).join(", ");
-  const evDate = id => fmtDate(META.events.find(e => e.id === id)?.start_date);
-  const today = () => { const t = new Date(); return new Date(t - t.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };   // local date, not UTC
-  const date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: (base.event_id && evDate(base.event_id)) || today() });
-  const ev = select(META.events.map(e => [e.id, e.name + (e.start_date ? " · " + fmtDate(e.start_date) : "")]), "", e => {   // dated events set the date; undated (recurring) ones leave it for you to fill in
-    const d = evDate(e.target.value);
-    if (d) date.value = d; else if (e.target.value) { date.focus(); date.select(); toast("this event has no date — check the wear's date"); } }, "(no event)"),
+  const date = h("input", { placeholder: "YYYY-MM-DD", style: "width:110px", value: (base.event_id && evDate(base.event_id)) || localToday() });
+  const ev = eventPicker(date),
     worked = h("input", { placeholder: "what worked", style: "flex:1;width:auto" }), failed = h("input", { placeholder: "what failed / broke", style: "flex:1;width:auto" });
   let outfitSel = null;
   if (!base.outfit_id) outfitSel = h("input", { placeholder: "outfit id (O…)", style: "width:90px" });
