@@ -88,6 +88,18 @@ def items_list(c, q, b):
         r["n_outfits"] = len({u["outfit_id"] for u in uses.get(r["id"], []) if u["use"] in ("primary", "group")})
     return out
 
+def req_view(c, q_):
+    """A resolved requirement for display: ref, label, the piece that would be packed, and whether it's usable."""
+    ref = q_["ref"]
+    if ref.startswith("G"):
+        g = one(c, "SELECT name FROM item_groups WHERE id=?", (ref,)) or {"name": "(deleted group)"}
+        return {**q_, "kind": "group", "name": g["name"], "ok": q_["piece"] is not None,
+                "piece_name": (one(c, "SELECT name FROM items WHERE id=?", (q_["piece"],)) or {}).get("name") if q_["piece"] else None,
+                "hero": hero(c, "item", q_["piece"]) if q_["piece"] else None}
+    it = one(c, "SELECT name,status,condition FROM items WHERE id=?", (ref,))
+    return {**q_, "kind": "item", "name": it["name"] if it else "(deleted)", "status": it and it["status"], "condition": it and it["condition"],
+            "ok": bool(it) and not W.item_gone(it), "hero": hero(c, "item", ref)}
+
 def item_get(c, q, b, iid):
     r = one(c, "SELECT * FROM items WHERE id=?", (iid,))
     if not r: raise HTTPError(404, "no such item")
@@ -100,6 +112,9 @@ def item_get(c, q, b, iid):
     r["active_uses"] = [o for o in r.get("outfits", []) if o["status"] != "retired"]
     for k in r["parts"]: k["hero"] = hero(c, "item", k["id"])
     r["group"] = group_get(c, q, {}, r["group_id"]) if r.get("group_id") else None
+    r["requires"] = [req_view(c, x) for x in W.expand_requires(c, iid)]
+    r["required_by"] = rows(c, """SELECT i.id, i.name, r.requires via FROM item_requires r JOIN items i ON i.id=r.item_id
+                                  WHERE r.requires=? OR (r.requires LIKE 'G%' AND r.requires=?) ORDER BY i.id""", (iid, r.get("group_id") or ""))
     r["parent"] = one(c, "SELECT id,name,category FROM items WHERE id=?", (r["part_of"],)) if r["part_of"] else None
     if r["parent"]: r["parent"]["hero"] = hero(c, "item", r["part_of"])
     r["photos"] = photo_list(c, "JOIN photo_links l ON l.uuid=p.uuid AND l.target_type='item' AND l.target_id=?", (iid,))
@@ -124,12 +139,23 @@ def item_patch(c, q, b, iid):
         c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=? AND id IS NOT ?", (iid, b["group_id"] or None))
     update(c, "items", iid, b); return item_get(c, q, {}, iid)
 
+def item_require(c, q, b, iid):
+    ref = (b.get("ref") or "").upper()
+    if not c.execute("SELECT 1 FROM items WHERE id=?", (iid,)).fetchone(): raise HTTPError(404, "no such item")
+    if not ref or not c.execute("SELECT 1 FROM items WHERE id=?" if ref.startswith("W") else "SELECT 1 FROM item_groups WHERE id=?", (ref,)).fetchone(): raise HTTPError(404, "no such item or group " + ref)
+    if W.requires_cycle(c, iid, ref): raise HTTPError(400, f"{ref} already requires {iid} (directly or through other pieces)")
+    c.execute("INSERT OR REPLACE INTO item_requires(item_id,requires,note) VALUES(?,?,?)", (iid, ref, b.get("note") or None))
+    return item_get(c, q, {}, iid)
+def item_unrequire(c, q, b, iid, ref):
+    c.execute("DELETE FROM item_requires WHERE item_id=? AND requires=?", (iid, ref)); return item_get(c, q, {}, iid)
+
 def item_delete(c, q, b, iid):
     r = one(c, "SELECT name FROM items WHERE id=?", (iid,))
     if not r: raise HTTPError(404, "no such item")
     c.execute("UPDATE outfit_slots SET want=coalesce(want, ?), item_id=NULL WHERE item_id=?", (f"(deleted {iid}) {r['name']}", iid))
     c.execute("UPDATE items SET part_of=NULL WHERE part_of=?", (iid,))
     c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
+    c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (iid, iid))
     for col in ("alternates", "with_parts"):
         for sid, v in c.execute(f"SELECT id, {col} FROM outfit_slots WHERE ','||coalesce({col},'')||',' LIKE ?", (f"%,{iid},%",)).fetchall():
             c.execute(f"UPDATE outfit_slots SET {col}=? WHERE id=?", (",".join(x for x in v.split(",") if x and x != iid) or None, sid))
@@ -188,6 +214,8 @@ def group_delete(c, q, b, gid):
     pick = W.group_pick(c, gid)
     c.execute("UPDATE outfit_slots SET item_id=?, want=CASE WHEN ? IS NULL THEN coalesce(want, ?) ELSE want END, group_id=NULL WHERE group_id=?",
               (pick, pick, f"(was group {gid}) {g['name']}", gid))
+    if pick: c.execute("UPDATE OR IGNORE item_requires SET requires=? WHERE requires=?", (pick, gid))   # "any of the group" → its usual pick
+    c.execute("DELETE FROM item_requires WHERE requires=?", (gid,))
     c.execute("UPDATE items SET group_id=NULL WHERE group_id=?", (gid,)); c.execute("DELETE FROM item_groups WHERE id=?", (gid,))
     return {"deleted": gid, "slots_given": pick}
 
@@ -219,6 +247,8 @@ def outfit_get(c, q, b, oid):
         s.update({"item_name": it and it["name"], "item_status": it and it["status"], "item_condition": it and it["condition"],
                   "item_review": it and it["needs_review"], "hero": hero(c, "item", s["item_id"]) if s.get("item_id") else None,
                   "item_has_parts": bool(s.get("item_id") and c.execute("SELECT 1 FROM items WHERE part_of=?", (s["item_id"],)).fetchone())})
+        p = W.slot_piece(c, s) if "slot" in s else None
+        s["requires"] = [req_view(c, x) for x in W.expand_requires(c, p)] if p else []
         if s.get("item_id"):
             g = one(c, "SELECT g.id, g.name FROM items i JOIN item_groups g ON g.id=i.group_id WHERE i.id=?", (s["item_id"],))
             s["item_group"] = g
@@ -410,6 +440,11 @@ def issues(c, q, b):
             for m in W.group_members(c, g):
                 if m["ready"]: f.append({"label": f"Make {m['id']} {m['name']} the default", "method": "PATCH", "path": f"/api/groups/{g}", "body": {"default_item": m["id"]}})
             f.append({"label": "No default", "method": "PATCH", "path": f"/api/groups/{g}", "body": {"default_item": None}})
+        elif k == "gone-required":
+            f.append({"label": f"Open {i}'s requirements", "nav": f"#items:{i}"})
+            f.append({"label": f"{i} no longer needs it", "method": "DELETE", "path": f"/api/items/{i}/requires/{x['required']}"} if c.execute(
+                "SELECT 1 FROM item_requires WHERE item_id=? AND requires=?", (i, x["required"])).fetchone() else {"label": "Open the requiring piece", "nav": f"#items:{i}"})
+            f.append({"label": "Retire this outfit", "method": "PATCH", "path": f"/api/outfits/{o}", "body": {"status": "retired"}})
         elif k == "gone-backup":
             f.append({"label": "Remove this backup", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"alternates": minus(r.get("alternates"), i)}})
         elif k == "gone-part":
@@ -540,7 +575,8 @@ def photos_sync(c, q, b):
 ROUTES = [
     ("GET", r"/api/meta", meta), ("GET", r"/api/items", items_list), ("POST", r"/api/items", items_create),
     ("GET", r"/api/items/(W\d+)", item_get), ("PATCH", r"/api/items/(W\d+)", item_patch), ("DELETE", r"/api/items/(W\d+)", item_delete),
-    ("POST", r"/api/items/(W\d+)/events", item_event), ("POST", r"/api/items/(W\d+)/merge", item_merge), ("DELETE", r"/api/item-events/(\d+)", item_event_delete),
+    ("POST", r"/api/items/(W\d+)/events", item_event), ("POST", r"/api/items/(W\d+)/merge", item_merge),
+    ("POST", r"/api/items/(W\d+)/requires", item_require), ("DELETE", r"/api/items/(W\d+)/requires/([WG]\d+)", item_unrequire), ("DELETE", r"/api/item-events/(\d+)", item_event_delete),
     ("GET", r"/api/groups", groups_list), ("POST", r"/api/groups", groups_create),
     ("GET", r"/api/groups/(G\d+)", group_get), ("PATCH", r"/api/groups/(G\d+)", group_patch), ("DELETE", r"/api/groups/(G\d+)", group_delete),
     ("GET", r"/api/outfits", outfits_list), ("POST", r"/api/outfits", outfits_create),

@@ -61,6 +61,11 @@ The app finds its data at `../database` relative to wardrobe.py; override with `
   though it's in a group. A wear's `items` list may hold a group id (= one of that group, unspecified) or the specific piece; only real items get
   'worn' history entries. Group members count as using an outfit (`outfit_uses()` use = "group"). For travel, a group slot's other members are
   natural backups. CLI: `group new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list`; `outfit fill <row> G001`.
+- **Requirements** (schema v7) — `item_requires(item_id, requires, note)`: hard dependencies. `requires` is a W… (that piece) or a G… (any piece
+  of that group; its `group_pick()` is what gets packed). Wearing a piece always brings what it requires, transitively (`expand_requires()`;
+  loops are refused by `requires_cycle()`). Use this — not parts — for padding/breast forms/hip pads that several suits need: a part belongs to one
+  item, a requirement can be shared. Required pieces count as outfit use ("required"), go into wear lists, and Issues flags gone ones
+  (`gone-required`). **Packing must include every slot piece's `expand_requires()`.** CLI: `require W158 W029 [G…] [--note …]`, `require W158 --remove W029`.
 - **Issues** — `find_issues()` in wardrobe.py is the single source of "what needs fixing" (pieces no longer owned, damaged/lent pieces, stale backups
   and fitted parts, gaps in 'complete' outfits, empty outfits, duplicate pieces, broken variant/part links, unknown makers, review flags). Variant-aware:
   an inherited problem is reported once, on the outfit that owns the row. Retired outfits are skipped. Shown in the app's Issues tab (with one-click

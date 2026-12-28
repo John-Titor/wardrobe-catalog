@@ -316,7 +316,7 @@ async function openItem(id) {
         h("div", { class: "grow small" },
           rec.needs_review ? h("p", { class: "chip warn" }, "Machine-seeded guess — check and confirm") : null,
           rec.missing ? h("p", { class: "muted" }, "Missing: ", rec.missing.replaceAll(" ", ", ")) : h("p", { class: "chip ok" }, "Complete"),
-          h("p", {}, rec.outfits.length ? rec.outfits.map(o => h("div", {}, h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id + " " + o.name), h("span", { class: "muted" }, " · " + o.slot + ({ backup: " (backup)", part: " (fitted part)", group: " (any of its group)" }[o.use] || "") + (o.inherited ? " · inherited" : "")))) : h("span", { class: "muted" }, "Not in any outfit")))),
+          h("p", {}, rec.outfits.length ? rec.outfits.map(o => h("div", {}, h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id + " " + o.name), h("span", { class: "muted" }, " · " + o.slot + ({ backup: " (backup)", part: " (fitted part)", group: " (any of its group)", required: " (required by a piece)" }[o.use] || "") + (o.inherited ? " · inherited" : "")))) : h("span", { class: "muted" }, "Not in any outfit")))),
       section("Basics", h("div", { class: "form" },
         F("name", "Name", "text", { full: 1 }),
         F("category", "Category", "select", { options: META.categories }), F("subcategory", "Subcategory"),
@@ -339,6 +339,7 @@ async function openItem(id) {
       section("Extra attributes", attrsEditor(rec.attrs, a => save({ attrs: a }))),
       photosSection(rec, "item", () => openItem(id)),
       partsSection(rec, () => openItem(id)),
+      requiresSection(rec, () => openItem(id)),
       historySection(rec, () => openItem(id)),
       h("div", { class: "bar", style: "margin-top:24px" },
         h("button", { onclick: () => mergeInto(rec, drawItem) }, "⇣ Merge a duplicate into this…"),
@@ -462,6 +463,29 @@ function partsSection(rec, reload) {
           const [it] = await api("POST", "/api/items", { names: [name], fields: { part_of: rec.id, part_role: role, category: role === "faceplate" ? "faceplate" : rec.category || null } });
           toast("created " + it.id); reload(); refreshList(); } }, "+ new part"))));
 }
+const reqLabel = q => q.kind === "group" ? [h("span", { class: "chip acc" }, "≈ any of"), " ", h("a", { class: "lk", onclick: () => { location.hash = "makers"; } }, q.name)]
+  : h("a", { class: "lk", onclick: () => { location.hash = "items:" + q.ref; } }, q.ref + " " + q.name);
+const reqBad = q => q.ok ? null : h("span", { class: "chip bad", style: "margin-left:6px" }, q.kind === "group" ? "none left" : (["retired", "passed on"].includes(q.condition) ? q.condition : q.status || "deleted"));
+function requiresSection(rec, reload) {
+  const direct = rec.requires.filter(q => q.via === rec.id), indirect = rec.requires.filter(q => q.via !== rec.id);
+  const row = (q, own) => h("div", { class: "row" + (q.ok ? "" : " ret") }, h("div", { class: "mini" }, img(q.hero, "")),
+    h("div", { class: "grow" }, h("div", {}, reqLabel(q), reqBad(q),
+        q.kind === "group" && q.piece ? h("span", { class: "muted small", style: "margin-left:6px" }, "usually " + q.piece) : null),
+      own ? h("input", { placeholder: "note (optional), e.g. which size / how it's fitted", class: "small", style: "margin-top:4px", value: q.note || "",
+              onchange: async e => { await api("POST", `/api/items/${rec.id}/requires`, { ref: q.ref, note: e.target.value }); toast("saved"); } })
+        : h("div", { class: "muted small" }, "because ", h("a", { class: "lk", onclick: () => { location.hash = "items:" + q.via; } }, q.via + " " + (ITEM_IX[q.via]?.name || "")), " needs it")),
+    own ? h("button", { class: "sm", title: "No longer required", onclick: async () => { await api("DELETE", `/api/items/${rec.id}/requires/${q.ref}`); toast("removed"); reload(); refreshList(); } }, "✕") : null);
+  return section(`Requires (${direct.length})`,
+    h("div", { class: "muted small", style: "margin:-4px 0 8px" }, "Pieces that always go with this one (breast forms, hip pads…). Wearing or packing this brings them along; outfits don't need a slot for them."),
+    h("div", { class: "list" }, direct.map(q => row(q, true)), indirect.map(q => row(q, false)),
+      h("div", { class: "row" }, h("span", { class: "grow muted small" }, "add a requirement"),
+        h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], `${rec.name} requires…`, null, { groups: true }); if (!t) return;
+          if (t === rec.id) return toast("can't require itself", true);
+          try { await api("POST", `/api/items/${rec.id}/requires`, { ref: t }); toast("added"); reload(); refreshList(); } catch (e) {} } }, "+ item or group"))),
+    rec.required_by.length ? h("div", { class: "small muted", style: "margin-top:6px" }, "Required by ",
+      Object.values(rec.required_by.reduce((a, x) => { const p = a[x.id]; if (!p || p.via.startsWith("G")) a[x.id] = x; return a; }, {})).map((x, i) => [i ? ", " : "",   // direct beats "via its group"
+      h("a", { class: "lk", onclick: () => { location.hash = "items:" + x.id; } }, x.id + " " + x.name), x.via.startsWith("G") ? " (as any of its group)" : ""])) : null);
+}
 const GONE_KINDS = ["lost", "sold", "gifted", "retired"];
 async function setOutfitRetired(o, retire) {
   const v = await api("GET", "/api/outfits/" + o.id);
@@ -474,7 +498,7 @@ async function afterGone(itemId) {           // a piece just went away: show the
   const it = await api("GET", "/api/items/" + itemId);
   const uses = it.active_uses || [];
   if (!uses.length) return;
-  const byOutfit = {}; for (const u of uses) (byOutfit[u.id] ||= { ...u, how: [] }).how.push(u.slot + ({ backup: " (backup)", part: " (fitted part)", group: " (any of its group)" }[u.use] || "") + (u.inherited ? " · inherited" : ""));
+  const byOutfit = {}; for (const u of uses) (byOutfit[u.id] ||= { ...u, how: [] }).how.push(u.slot + ({ backup: " (backup)", part: " (fitted part)", group: " (any of its group)", required: " (required by a piece)" }[u.use] || "") + (u.inherited ? " · inherited" : ""));
   const list = h("div", { class: "list" });
   const draw = () => list.replaceChildren(...Object.values(byOutfit).map(o => h("div", { class: "row" + (o.done ? " ret" : "") },
     h("div", { class: "grow" }, h("a", { class: "lk", onclick: () => { closeModal(); location.hash = "outfits:" + o.id; } }, o.id + " " + o.name),
@@ -710,6 +734,9 @@ function slotsSection(rec, draw) {
   const groupBtns = s => s.item_group ? (s.pinned
       ? h("span", { class: "chip", style: "margin-left:6px;cursor:pointer", title: `Kept as this specific piece even though it's in ${s.item_group.name}. Click to allow any of the group.`, onclick: () => upd(s.id, { pinned: 0 }) }, "this one specifically")
       : h("a", { class: "lk small", style: "margin-left:8px", title: `Any piece of ${s.item_group.name} will do here`, onclick: () => upd(s.id, { group_id: s.item_group.id }) }, "≈ any " + s.item_group.name)) : null;
+  const bringsRow = s => s.requires?.length ? h("div", { class: "chips", style: "align-items:center;margin-top:4px", title: "Required by this piece — always included" },
+      h("span", { class: "muted small" }, "Brings:"), s.requires.map(q => h("span", { class: "chip" + (q.ok ? "" : " bad") },
+        q.kind === "group" ? "any " + q.name : q.ref + " " + q.name, q.ok ? "" : (q.kind === "group" ? " — none left" : " — gone")))) : null;
   const itemLine = s => !s.item_id && s.group_id ? groupLine(s) : s.item_id ? [h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.item_id; } }, s.item_id + " " + s.item_name),
       s.item_review ? h("span", { class: "chip warn", style: "margin-left:6px" }, "review") : null,
       s.item_status && s.item_status !== "owned" ? h("span", { class: "chip bad", style: "margin-left:6px" }, s.item_status) : null,
@@ -719,7 +746,7 @@ function slotsSection(rec, draw) {
     h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
     h("div", { class: "grow" }, h("div", {}, itemLine(s), h("span", { class: "chip", style: "margin-left:6px" }, "from " + s.from_outfit)),
       s.alternates ? h("div", { class: "muted small" }, "Backups: " + s.alternates.split(",").map(i => i + " " + (ITEM_IX[i]?.name || "")).join(", ")) : null,
-      partsRow(s, null, true)),
+      partsRow(s, null, true), bringsRow(s)),
     h("button", { class: "sm", title: "Swap in a different item for this variant", onclick: async () => { const t = await pickTarget(["item"], `Swap ${s.slot} in this variant`, s.slot, { groups: true });
       if (t) post({ slot: s.slot, base_slot_id: s.id, item_id: t, required: s.required, alternates: s.alternates }); } }, "⇄ swap"),
     s.item_group ? h("button", { class: "sm", title: `Any piece of ${s.item_group.name} will do in this variant`, onclick: () =>
@@ -743,7 +770,7 @@ function slotsSection(rec, draw) {
         : h("input", { placeholder: "gap — what's wanted", value: s.want || "", onchange: e => upd(s.id, { want: e.target.value }) }),
       s.origin === "override" ? h("div", { class: "small muted", style: "margin-top:3px" }, "↳ in this variant, replaces ",
         s.replaces?.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.replaces.item_id; } }, s.replaces.item_id + " " + s.replaces.item_name) : "gap", s.item_id === s.replaces?.item_id ? " (customised)" : "") : null,
-      backupsRow(s, upd), partsRow(s, upd),
+      backupsRow(s, upd), partsRow(s, upd), bringsRow(s),
       h("input", { placeholder: "notes", value: s.notes || "", onchange: e => upd(s.id, { notes: e.target.value }), class: "small", style: "margin-top:4px" })),
     h("label", { class: "small muted", title: "required" }, h("input", { type: "checkbox", checked: !!s.required, onchange: e => upd(s.id, { required: e.target.checked ? 1 : 0 }) }), " req"),
     h("button", { class: "sm", title: "Choose item", onclick: async () => { const t = await pickTarget(["item"], "Fill " + s.slot, s.slot, { groups: true }); if (t) upd(s.id, { item_id: t, want: s.want || null }); } }, "⇄"),

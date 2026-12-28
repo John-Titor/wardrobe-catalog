@@ -146,7 +146,12 @@ ITEM_GROUPS_TABLE = """CREATE TABLE IF NOT EXISTS item_groups (
   default_item TEXT REFERENCES items(id),  -- the usual pick, if any
   notes TEXT,
   created_at TEXT DEFAULT (datetime('now')))"""
-SCHEMA_VERSION = 6
+ITEM_REQUIRES_TABLE = """CREATE TABLE IF NOT EXISTS item_requires (
+  item_id TEXT NOT NULL REFERENCES items(id),
+  requires TEXT NOT NULL,         -- W… (that piece) or G… (any piece of that group)
+  note TEXT,
+  PRIMARY KEY (item_id, requires))"""
+SCHEMA_VERSION = 7
 
 def migrate(c):
     """In-place schema upgrades.
@@ -156,7 +161,7 @@ def migrate(c):
     cl = lambda t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
     pending = ("crop" not in cl("photo_links") or "variant_of" not in cl("outfits")
                or not c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_albums'").fetchone() or "maker_note" not in cl("items")
-               or "group_id" not in cl("items"))
+               or "group_id" not in cl("items") or not c.execute("SELECT 1 FROM sqlite_master WHERE name='item_requires'").fetchone())
     if pending:   # keep a restorable copy of the old schema + data before changing anything
         try: backup(c, f"snapshot before schema upgrade from v{schema_version(c)}")
         except Exception as e: print(f"warning: pre-upgrade backup failed: {e}", file=sys.stderr)
@@ -191,6 +196,11 @@ def migrate(c):
         c.execute("ALTER TABLE outfit_slots ADD COLUMN group_id TEXT REFERENCES item_groups(id)")
         c.execute("ALTER TABLE outfit_slots ADD COLUMN pinned INTEGER DEFAULT 0")
         c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','6')"); c.commit()
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='item_requires'").fetchone():
+        # v7: hard dependencies — wearing a piece always brings these (breast forms / hip pads for an implant suit…)
+        c.execute(ITEM_REQUIRES_TABLE)
+        c.execute("CREATE INDEX IF NOT EXISTS ix_requires_target ON item_requires(requires)")
+        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','7')"); c.commit()
     for old, new in SLOT_ALIASES.items():          # data clean-up, not a schema change
         if c.execute("UPDATE outfit_slots SET slot=? WHERE slot=?", (new, old)).rowcount: c.commit()
 
@@ -247,6 +257,44 @@ def slot_ref(s):
     """What fills a slot: an item id, a group id, or None (gap)."""
     return s.get("item_id") or s.get("group_id")
 
+# ---------- requirements (hard dependencies) ----------
+def requires_of(c, iid):
+    return [dict(r) for r in c.execute("SELECT requires, note FROM item_requires WHERE item_id=? ORDER BY requires", (iid,))]
+
+def expand_requires(c, iid, _seen=None):
+    """Everything wearing `iid` brings along, transitively: [{ref, via, piece}] where ref is W…/G…, via = the piece that
+       requires it, piece = the item that would actually be packed (ref itself, or the group's pick; None = none left)."""
+    _seen = set(_seen or ()) | {iid}; out = []
+    for r in requires_of(c, iid):
+        ref = r["requires"]
+        if ref in _seen: continue
+        _seen.add(ref)
+        piece = group_pick(c, ref) if ref.startswith("G") else ref
+        out.append({"ref": ref, "via": iid, "note": r["note"], "piece": piece})
+        if piece and piece not in _seen: out += expand_requires(c, piece, _seen)
+    return out
+
+def slot_piece(c, s):
+    """The item a slot would actually use: its item, or its group's pick."""
+    return s.get("item_id") or (group_pick(c, s["group_id"]) if s.get("group_id") else None)
+
+def requires_cycle(c, iid, ref):
+    """Would `iid requires ref` create a loop (ref — or a member of group ref — already needs iid)?"""
+    starts = [ref] if ref.startswith("W") else [r[0] for r in c.execute("SELECT id FROM items WHERE group_id=?", (ref,))]
+    if iid in starts: return True
+    todo, seen = list(starts), set()
+    while todo:
+        x = todo.pop()
+        if x in seen: continue
+        seen.add(x)
+        for (t,) in c.execute("SELECT requires FROM item_requires WHERE item_id=?", (x,)).fetchall():
+            if t == iid: return True
+            if t.startswith("G"):
+                if c.execute("SELECT 1 FROM items WHERE id=? AND group_id=?", (iid, t)).fetchone(): return True
+                todo += [r[0] for r in c.execute("SELECT id FROM items WHERE group_id=?", (t,))]
+            else: todo.append(t)
+    return False
+
 def outfit_uses(c):
     """{item_id: [{outfit_id, outfit_name, slot, use}]} where use = primary | backup | part, across all outfits incl. inherited pieces."""
     uses = {}
@@ -260,6 +308,11 @@ def outfit_uses(c):
                 for (m,) in c.execute("SELECT id FROM items WHERE group_id=?", (s["group_id"],)).fetchall(): add(m, "group")
             for x in (s["alternates"] or "").split(","): add(x.strip(), "backup")
             for x in (s["with_parts"] or "").split(","): add(x.strip(), "part")
+            p = slot_piece(c, s)
+            for q in expand_requires(c, p) if p else []:
+                if q["ref"].startswith("G"):
+                    for (m,) in c.execute("SELECT id FROM items WHERE group_id=?", (q["ref"],)).fetchall(): add(m, "required")
+                else: add(q["ref"], "required")
     return uses
 
 def outfit_ancestors(c, oid):
@@ -300,6 +353,7 @@ ISSUE_KINDS = {   # kind: (severity, heading, explanation)
     "lent-item":      ("info",    "Pieces out on loan", "In an outfit but currently lent out."),
     "group-empty":    ("problem", "Group slots with no piece left", "Every piece in the interchangeable group is retired, sold, gifted, lost or passed on."),
     "group-default-gone": ("warning", "Group defaults you no longer have", "The group's usual pick is gone — choose another default or clear it."),
+    "gone-required":  ("problem", "Required pieces you no longer have", "A piece in the outfit requires another (e.g. a suit's breast forms or hip pads) that is gone, or a required group with nothing left."),
     "gap-in-complete":("problem", "'Complete' outfits with a required gap", "Either fill the gap or mark the outfit partial."),
     "empty-outfit":   ("warning", "Outfits with no pieces", "Nothing in it yet."),
     "dup-item":       ("warning", "Same item in two slots of one outfit", "Often left over from a merge — usually one slot should go."),
@@ -351,6 +405,13 @@ def find_issues(c):
             if i and items.get(i, {}).get("group_id") in groups and not s.get("pinned") and active(oid) and not gone(i):
                 g = groups[items[i]["group_id"]]
                 add("group-candidate", item_id=i, group_id=g["id"], text=f"{s['slot']}: {i} {items[i]['name']} is in group {g['id']} {g['name']}", **base)
+            p = i or (group_pick(c, gid) if gid else None)
+            for q in expand_requires(c, p) if p and active(oid) else []:
+                ref = q["ref"]
+                bad = (q["piece"] is None) if ref.startswith("G") else (ref not in items or gone(ref))
+                if bad:
+                    what = f"any of {ref} {groups.get(ref, {}).get('name', '(deleted group)')} — none left" if ref.startswith("G") else f"{ref} {items.get(ref, {}).get('name', '(deleted)')} is {why(ref) if ref in items else 'deleted'}"
+                    add("gone-required", item_id=q["via"], required=ref, text=f"{s['slot']}: {q['via']} {items.get(q['via'], {}).get('name', '')} requires {what}", **base)
             for b in [x for x in (s["alternates"] or "").split(",") if x]:
                 if b not in items or gone(b): add("gone-backup", item_id=b, text=f"{s['slot']}: backup {b} {items.get(b, {}).get('name', '(deleted)')} is {why(b) if b in items else 'deleted'}", **base)
             for pt in [x for x in (s["with_parts"] or "").split(",") if x]:
@@ -456,6 +517,9 @@ def cmd_show(a):
         d["missing"] = c.execute("SELECT missing FROM item_gaps WHERE id=?", (a.id,)).fetchone()[0]
         d["outfits"] = [f"{u['outfit_id']} {u['outfit_name']} ({u['slot']}, {u['use']}{', inherited' if u['inherited'] else ''})" for u in outfit_uses(c).get(a.id, [])]
         d["parts"] = [f"{x[0]} {x[1]} ({x[2] or 'part'})" for x in c.execute("SELECT id,name,part_role FROM items WHERE part_of=?", (a.id,))]
+        nm0 = lambda r: (c.execute("SELECT name FROM item_groups WHERE id=?", (r,)) if r.startswith("G") else c.execute("SELECT name FROM items WHERE id=?", (r,))).fetchone()
+        d["requires"] = [f"{q['ref']} {(nm0(q['ref']) or [''])[0]}" + (f" (via {q['via']})" if q["via"] != a.id else "") + ("" if q["piece"] else " — NONE LEFT") for q in expand_requires(c, a.id)]
+        d["required_by"] = [f"{x[0]} {x[1]}" for x in c.execute("SELECT i.id, i.name FROM item_requires r JOIN items i ON i.id=r.item_id WHERE r.requires=? OR r.requires=(SELECT group_id FROM items WHERE id=?)", (a.id, a.id))]
         d["history"] = [f"{x['date'] or '?'} {x['kind']} {x['detail'] or ''}".strip() for x in c.execute("SELECT * FROM item_events WHERE item_id=? ORDER BY date", (a.id,))]
     if t == "item_groups":
         d["members"] = [f"{m['id']} {m['name']}" + (" (default)" if m["default"] else "") + ("" if m["available"] else f" [{m['condition'] if (m['condition'] or '') in GONE_COND else m['status']}]")
@@ -466,7 +530,8 @@ def cmd_show(a):
         gn = lambda g: (c.execute("SELECT name FROM item_groups WHERE id=?", (g,)).fetchone() or [""])[0]
         d["slots"] = [f"{s['slot']}: " + (f"{s['item_id']} {nm(s['item_id'])}" if s['item_id'] else f"any of {s['group_id']} {gn(s['group_id'])} (pick: {group_pick(c, s['group_id']) or 'none left'})" if s.get('group_id') else f"GAP — {s['want']}") +
                       ("" if s['required'] else " (optional)") + (f" alt:{s['alternates']}" if s['alternates'] else "") +
-                      (f" parts:{s['with_parts']}" if s['with_parts'] else "") + (f" — {s['notes']}" if s['notes'] else "") +
+                      (f" parts:{s['with_parts']}" if s['with_parts'] else "") +
+                      ("".join(f" +requires:{q['ref']}" for q in expand_requires(c, slot_piece(c, s))) if slot_piece(c, s) else "") + (f" — {s['notes']}" if s['notes'] else "") +
                       ({"inherited": f"  [from {s.get('from_outfit')}]", "override": "  [swapped in this variant]", "removed": "  [REMOVED in this variant]"}.get(s["origin"], ""))
                       for s in effective_slots(c, a.id)]
         d["variants"] = [f"{x[0]} {x[1]}" for x in c.execute("SELECT id,name FROM outfits WHERE variant_of=?", (a.id,))]
@@ -536,6 +601,10 @@ def merge_items(c, target, source):
     for sid, wp in c.execute("SELECT id, with_parts FROM outfit_slots WHERE ','||coalesce(with_parts,'')||',' LIKE ?", (f"%,{source},%",)).fetchall():
         c.execute("UPDATE outfit_slots SET with_parts=? WHERE id=?", (swap(wp), sid))
     c.execute("UPDATE item_groups SET default_item=? WHERE default_item=?", (target, source))
+    c.execute("UPDATE OR IGNORE item_requires SET item_id=? WHERE item_id=?", (target, source))
+    c.execute("UPDATE OR IGNORE item_requires SET requires=? WHERE requires=?", (target, source))
+    c.execute("DELETE FROM item_requires WHERE item_id=? AND requires=?", (target, target))
+    c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (source, source))   # leftovers that would have duplicated
     c.execute("UPDATE items SET part_of=? WHERE part_of=?", (target, source))
     c.execute("UPDATE items SET part_of=NULL WHERE id=? AND part_of=?", (target, target))
     for wid, items in c.execute("SELECT id, items FROM wears WHERE ','||coalesce(items,'')||',' LIKE ?", (f"%,{source},%",)).fetchall():
@@ -595,6 +664,18 @@ def cmd_outfit(a):
         x = a.args[1].upper()
         c.execute("UPDATE outfit_slots SET item_id=?, group_id=? WHERE id=?", (None if x.startswith("G") else x, x if x.startswith("G") else None, a.args[0])); c.commit(); print("ok")
 
+def cmd_require(a):
+    """require W158 W029 [G002 …] [--note …]  |  require W158 --remove W029"""
+    c = db(); iid = a.item.upper()
+    if not c.execute("SELECT 1 FROM items WHERE id=?", (iid,)).fetchone(): sys.exit("no such item " + iid)
+    for ref in [x.upper() for x in a.refs]:
+        if a.remove: c.execute("DELETE FROM item_requires WHERE item_id=? AND requires=?", (iid, ref)); continue
+        ok = c.execute("SELECT 1 FROM items WHERE id=?" if ref.startswith("W") else "SELECT 1 FROM item_groups WHERE id=?", (ref,)).fetchone()
+        if not ok: sys.exit("no such item/group " + ref)
+        if requires_cycle(c, iid, ref): sys.exit(f"{ref} already (indirectly) requires {iid}")
+        c.execute("INSERT OR REPLACE INTO item_requires(item_id,requires,note) VALUES(?,?,?)", (iid, ref, a.note))
+    c.commit(); print("ok", [q["ref"] for q in expand_requires(c, iid)])
+
 def cmd_group(a):
     """group new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list"""
     c = db(); op, args = a.op, a.args
@@ -628,9 +709,12 @@ def wear_items(c, oid, choose=None):
     choose = choose or {}; out = []
     for s in live_slots(c, oid):
         g = s.get("group_id")
-        if g and not s["item_id"]: out.append(choose.get(str(s["id"])) or choose.get(g) or g)
-        else: out.append(s["item_id"])
+        worn = (choose.get(str(s["id"])) or choose.get(g) or g) if g and not s["item_id"] else s["item_id"]
+        out.append(worn)
         out += (s["with_parts"] or "").split(",")
+        p = worn if worn and worn.startswith("W") else slot_piece(c, s)
+        for q in expand_requires(c, p) if p else []:
+            out.append(choose.get(q["ref"]) or q["ref"])     # a group requirement stays "one of these" unless chosen
     return ",".join(dict.fromkeys(x for x in out if x))
 
 def cmd_wear(a):
@@ -751,7 +835,8 @@ def cmd_export(a):
         for s in effective_slots(c, o["id"]):
             tag = {"inherited": " ·inherited", "override": " ·swapped", "removed": " ·REMOVED"}.get(s["origin"], "")
             L.append(f"- **{s['slot']}**: " + (f"{s['item_id']} {nm(s['item_id'])}" if s["item_id"] else f"any of {s['group_id']}" if s.get("group_id") else f"_gap — {s['want']}_") + ("" if s["required"] else " (optional)") +
-                     (f" + parts {s['with_parts']}" if s["with_parts"] else "") + tag)
+                     (f" + parts {s['with_parts']}" if s["with_parts"] else "") +
+                     ("".join(f" + requires {q['ref']}" for q in expand_requires(c, slot_piece(c, s))) if slot_piece(c, s) else "") + tag)
     L.append("\n## Items")
     for cat, in c.execute("SELECT DISTINCT coalesce(category,'(uncategorised)') FROM items ORDER BY 1"):
         L.append(f"\n### {cat}")
@@ -783,6 +868,8 @@ def main():
     p.add_argument("op", choices=["new", "slot", "fill", "unslot", "variant"]); p.add_argument("args", nargs="+"); p.add_argument("--status"); p.add_argument("--optional", action="store_true"); p.add_argument("--alt"); p.add_argument("--notes")
     p = sp.add_parser("group", help="interchangeable groups: new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list")
     p.add_argument("op", choices=["new", "add", "remove", "default", "rename", "list"]); p.add_argument("args", nargs="*")
+    p = sp.add_parser("require", help="require ITEM REF… [--note …] | require ITEM --remove REF…   (REF = W… or G…: always worn with ITEM)")
+    p.add_argument("item"); p.add_argument("refs", nargs="+"); p.add_argument("--remove", action="store_true"); p.add_argument("--note")
     p = sp.add_parser("event"); p.add_argument("name"); p.add_argument("--set", nargs="*")
     p = sp.add_parser("wear"); p.add_argument("--outfit"); p.add_argument("--event"); p.add_argument("--date"); p.add_argument("--items"); p.add_argument("--worked"); p.add_argument("--failed"); p.add_argument("--notes")
     p = sp.add_parser("link", help="link TARGET_ID uuid [uuid...] --role ref|hero|detail|damage"); p.add_argument("target"); p.add_argument("uuids", nargs="+"); p.add_argument("--role", default="ref")

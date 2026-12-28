@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS item_groups (     -- v6: interchangeable pieces (e.g.
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS item_requires (   -- v7: hard dependencies (a suit's breast forms / hip pads…)
+  item_id TEXT NOT NULL REFERENCES items(id),
+  requires TEXT NOT NULL,         -- W… (that piece) or G… (any piece of that group)
+  note TEXT,
+  PRIMARY KEY (item_id, requires)
+);
+CREATE INDEX IF NOT EXISTS ix_requires_target ON item_requires(requires);
+
 CREATE TABLE IF NOT EXISTS item_events (    -- append-only ledger
   id INTEGER PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES items(id),
