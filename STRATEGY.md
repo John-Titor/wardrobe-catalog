@@ -55,6 +55,12 @@ The app finds its data at `../database` relative to wardrobe.py; override with `
   flattens one; `attach_variant()` turns a standalone outfit into a variant keeping only its differences. CLI: `outfit variant O008 "name"`.
 - **Item parts** (schema v3) — `items.part_of` + `part_role` (faceplate, attachment, wig, eyes, ears…): alternate faceplates/attachments of a kig mask, a helmet's ears, etc.
   A slot's `with_parts` lists which parts are fitted for that look; packing should include fitted parts.
+- **Interchangeable groups** (schema v6, G###) — `item_groups` (name, optional `default_item`) + `items.group_id` (one group per piece): pieces that
+  can stand in for each other, e.g. several black base-layer suits. An outfit slot can name `group_id` instead of `item_id` ("any of these"); the
+  piece used is `group_pick()` (the default if usable, else the first usable member). `pinned=1` on a slot = this specific piece on purpose, even
+  though it's in a group. A wear's `items` list may hold a group id (= one of that group, unspecified) or the specific piece; only real items get
+  'worn' history entries. Group members count as using an outfit (`outfit_uses()` use = "group"). For travel, a group slot's other members are
+  natural backups. CLI: `group new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list`; `outfit fill <row> G001`.
 - **Issues** — `find_issues()` in wardrobe.py is the single source of "what needs fixing" (pieces no longer owned, damaged/lent pieces, stale backups
   and fitted parts, gaps in 'complete' outfits, empty outfits, duplicate pieces, broken variant/part links, unknown makers, review flags). Variant-aware:
   an inherited problem is reported once, on the outfit that owns the row. Retired outfits are skipped. Shown in the app's Issues tab (with one-click
@@ -83,7 +89,7 @@ Per-user defaults the code reads through `wardrobe.settings()`; anything missing
 
 ## Browser app
 `python3 app/serve.py` (or double-click app/Wardrobe.command) → http://localhost:47615. Views: Items, Outfits, Events, Photos,
-Queue, Issues, Lists (makers + categories).
+Queue, Issues, Lists (interchangeable groups, makers, categories).
 Edits save on change (no Save button); deep links like `#items:W007`. The CLI and the app share wardrobe.db, so either can be used at any time.
 Terminal needs Full Disk Access to read the Photos library (thumbnails, sync); without it everything else still works.
 API is plain JSON under /api (see ROUTES in serve.py), so Claude can also use it while the app runs.

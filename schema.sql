@@ -42,8 +42,17 @@ CREATE TABLE IF NOT EXISTS items (
   needs_review INTEGER DEFAULT 0, -- 1 = machine-seeded guess, confirm with user
   part_of TEXT REFERENCES items(id),   -- v3: this item is a part/attachment/alternate faceplate of another item
   part_role TEXT,                      -- v3: attachment|faceplate|wig|eyes|ears|...
+  group_id TEXT REFERENCES item_groups(id), -- v6: interchangeable with the other pieces in this group
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS item_groups (     -- v6: interchangeable pieces (e.g. several black base-layer suits)
+  id TEXT PRIMARY KEY,            -- G001..
+  name TEXT NOT NULL,
+  default_item TEXT REFERENCES items(id),  -- the usual pick, if any
+  notes TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS item_events (    -- append-only ledger
@@ -84,7 +93,9 @@ CREATE TABLE IF NOT EXISTS outfit_slots (
   notes TEXT,
   base_slot_id INTEGER,           -- v3 (variants): this row overrides that slot row of the base outfit
   removed INTEGER DEFAULT 0,      -- v3 (variants): 1 = the base row is dropped in this variant
-  with_parts TEXT                 -- v3: comma list of the item's parts fitted for this look
+  with_parts TEXT,                -- v3: comma list of the item's parts fitted for this look
+  group_id TEXT REFERENCES item_groups(id),  -- v6: filled by any piece of this group (item_id NULL)
+  pinned INTEGER DEFAULT 0        -- v6: this specific piece on purpose, even though it's in a group
 );
 
 CREATE TABLE IF NOT EXISTS events (         -- events, shoots, outings, trips
@@ -102,7 +113,7 @@ CREATE TABLE IF NOT EXISTS wears (          -- what was actually worn, and how i
   id INTEGER PRIMARY KEY,
   outfit_id TEXT REFERENCES outfits(id),
   event_id TEXT REFERENCES events(id),
-  date TEXT, items TEXT,          -- comma item ids actually worn (may differ from outfit)
+  date TEXT, items TEXT,          -- comma item ids actually worn (may differ from outfit); a G… id = one of that group, unspecified
   worked TEXT, failed TEXT, notes TEXT
 );
 

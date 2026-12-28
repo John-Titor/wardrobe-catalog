@@ -61,6 +61,7 @@ def meta(c, q, b):
     return {"settings": W.settings(), "categories": W.categories(c), "category_renames": W.category_renames(c), "slots": W.SLOTS, "part_roles": W.PART_ROLES, "statuses": STATUSES, "outfit_statuses": OUTFIT_STATUSES,
             "conditions": CONDITIONS, "event_kinds": EVENT_KINDS,
             "makers": rows(c, "SELECT id,name FROM makers ORDER BY name COLLATE NOCASE"),
+            "groups": rows(c, "SELECT g.id, g.name, g.default_item, (SELECT count(*) FROM items i WHERE i.group_id=g.id) n_members FROM item_groups g ORDER BY g.name COLLATE NOCASE"),
             "fit_configs": [r[0] for r in c.execute("SELECT DISTINCT fit_config FROM items WHERE fit_config IS NOT NULL UNION SELECT DISTINCT fit_config FROM outfits WHERE fit_config IS NOT NULL")],
             "events": rows(c, "SELECT id,name,start_date FROM events ORDER BY start_date DESC"),
             "counts": {**{t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("items", "outfits", "events", "makers", "photos")},
@@ -68,7 +69,7 @@ def meta(c, q, b):
 
 def items_list(c, q, b):
     sql = """SELECT i.id,i.name,i.category,i.subcategory,i.status,i.maker_id,i.maker_note,i.colours,i.material,i.storage_location,i.tags,i.needs_review,i.condition,
-        i.part_of,i.part_role,i.created_at,i.updated_at,g.missing,
+        i.part_of,i.part_role,i.group_id,i.created_at,i.updated_at,g.missing,
         (SELECT count(*) FROM items k WHERE k.part_of=i.id) n_parts FROM items i JOIN item_gaps g ON g.id=i.id WHERE 1"""
     p = []
     if q.get("q"):
@@ -79,11 +80,12 @@ def items_list(c, q, b):
     if q.get("review"): sql += " AND i.needs_review=1"
     if q.get("maker"): sql += " AND i.maker_id=?"; p.append(q["maker"])
     if q.get("part_of"): sql += " AND i.part_of=?"; p.append(q["part_of"])
+    if q.get("group"): sql += " AND i.group_id=?"; p.append(q["group"])
     out = rows(c, sql + " ORDER BY CAST(substr(i.id,2) AS INT)", p)
     uses = W.outfit_uses(c)
     for r in out:
         r["hero"] = hero(c, "item", r["id"])
-        r["n_outfits"] = len({u["outfit_id"] for u in uses.get(r["id"], []) if u["use"] == "primary"})
+        r["n_outfits"] = len({u["outfit_id"] for u in uses.get(r["id"], []) if u["use"] in ("primary", "group")})
     return out
 
 def item_get(c, q, b, iid):
@@ -93,10 +95,11 @@ def item_get(c, q, b, iid):
     r["missing"] = c.execute("SELECT missing FROM item_gaps WHERE id=?", (iid,)).fetchone()[0]
     r["history"] = rows(c, "SELECT * FROM item_events WHERE item_id=? ORDER BY coalesce(date,''), id", (iid,))
     r["outfits"] = [{"id": u["outfit_id"], "name": u["outfit_name"], "status": u["outfit_status"], "slot": u["slot"], "use": u["use"],
-                     "primary_use": u["use"] == "primary", "inherited": u["inherited"]} for u in W.outfit_uses(c).get(iid, [])]
+                     "primary_use": u["use"] in ("primary", "group"), "inherited": u["inherited"]} for u in W.outfit_uses(c).get(iid, [])]
     r["parts"] = rows(c, "SELECT id,name,part_role,category,status,condition FROM items WHERE part_of=? ORDER BY part_role, id", (iid,))
     r["active_uses"] = [o for o in r.get("outfits", []) if o["status"] != "retired"]
     for k in r["parts"]: k["hero"] = hero(c, "item", k["id"])
+    r["group"] = group_get(c, q, {}, r["group_id"]) if r.get("group_id") else None
     r["parent"] = one(c, "SELECT id,name,category FROM items WHERE id=?", (r["part_of"],)) if r["part_of"] else None
     if r["parent"]: r["parent"]["hero"] = hero(c, "item", r["part_of"])
     r["photos"] = photo_list(c, "JOIN photo_links l ON l.uuid=p.uuid AND l.target_type='item' AND l.target_id=?", (iid,))
@@ -116,6 +119,9 @@ def item_patch(c, q, b, iid):
     if b.get("part_of"):
         if b["part_of"] == iid or iid in W.item_ancestors(c, b["part_of"]): raise HTTPError(400, "an item can't be a part of itself or of one of its own parts")
         if not c.execute("SELECT 1 FROM items WHERE id=?", (b["part_of"],)).fetchone(): raise HTTPError(404, "no such item " + b["part_of"])
+    if "group_id" in b:
+        if b["group_id"] and not c.execute("SELECT 1 FROM item_groups WHERE id=?", (b["group_id"],)).fetchone(): raise HTTPError(404, "no such group " + b["group_id"])
+        c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=? AND id IS NOT ?", (iid, b["group_id"] or None))
     update(c, "items", iid, b); return item_get(c, q, {}, iid)
 
 def item_delete(c, q, b, iid):
@@ -123,6 +129,7 @@ def item_delete(c, q, b, iid):
     if not r: raise HTTPError(404, "no such item")
     c.execute("UPDATE outfit_slots SET want=coalesce(want, ?), item_id=NULL WHERE item_id=?", (f"(deleted {iid}) {r['name']}", iid))
     c.execute("UPDATE items SET part_of=NULL WHERE part_of=?", (iid,))
+    c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
     for col in ("alternates", "with_parts"):
         for sid, v in c.execute(f"SELECT id, {col} FROM outfit_slots WHERE ','||coalesce({col},'')||',' LIKE ?", (f"%,{iid},%",)).fetchall():
             c.execute(f"UPDATE outfit_slots SET {col}=? WHERE id=?", (",".join(x for x in v.split(",") if x and x != iid) or None, sid))
@@ -148,6 +155,42 @@ def item_event(c, q, b, iid):
 
 def item_event_delete(c, q, b, eid): c.execute("DELETE FROM item_events WHERE id=?", (eid,)); return {"ok": 1}
 
+# ---- interchangeable groups ----
+def groups_list(c, q, b):
+    out = rows(c, "SELECT * FROM item_groups ORDER BY name COLLATE NOCASE")
+    for g in out: g.update(group_get(c, q, {}, g["id"]))
+    return out
+def group_get(c, q, b, gid):
+    g = one(c, "SELECT * FROM item_groups WHERE id=?", (gid,))
+    if not g: raise HTTPError(404, "no such group")
+    g["members"] = W.group_members(c, gid)
+    for m in g["members"]: m["hero"] = hero(c, "item", m["id"])
+    g["pick"] = W.group_pick(c, gid)
+    g["hero"] = hero(c, "item", g["pick"]) if g["pick"] else None
+    g["outfits"] = rows(c, """SELECT DISTINCT s.outfit_id id, o.name, o.status, s.slot FROM outfit_slots s JOIN outfits o ON o.id=s.outfit_id
+                              WHERE s.group_id=? ORDER BY CAST(substr(s.outfit_id,2) AS INT)""", (gid,))
+    return g
+def groups_create(c, q, b):
+    name = (b.get("name") or "").strip()
+    if not name: raise HTTPError(400, "name required")
+    gid = W.next_id(c, "item_groups"); c.execute("INSERT INTO item_groups(id,name,notes) VALUES(?,?,?)", (gid, name, b.get("notes")))
+    for i in b.get("members") or []: c.execute("UPDATE items SET group_id=?, updated_at=? WHERE id=?", (gid, now(), i))
+    if b.get("default_item"): c.execute("UPDATE item_groups SET default_item=? WHERE id=?", (b["default_item"], gid))
+    return group_get(c, q, {}, gid)
+def group_patch(c, q, b, gid):
+    d = b.get("default_item")
+    if d and (one(c, "SELECT group_id FROM items WHERE id=?", (d,)) or {}).get("group_id") != gid: raise HTTPError(400, f"{d} isn't in this group")
+    update(c, "item_groups", gid, b); return group_get(c, q, {}, gid)
+def group_delete(c, q, b, gid):
+    """Delete a group. Its members stay (just ungrouped); outfit slots that named the group get its usual pick, or become gaps."""
+    g = one(c, "SELECT * FROM item_groups WHERE id=?", (gid,))
+    if not g: raise HTTPError(404, "no such group")
+    pick = W.group_pick(c, gid)
+    c.execute("UPDATE outfit_slots SET item_id=?, want=CASE WHEN ? IS NULL THEN coalesce(want, ?) ELSE want END, group_id=NULL WHERE group_id=?",
+              (pick, pick, f"(was group {gid}) {g['name']}", gid))
+    c.execute("UPDATE items SET group_id=NULL WHERE group_id=?", (gid,)); c.execute("DELETE FROM item_groups WHERE id=?", (gid,))
+    return {"deleted": gid, "slots_given": pick}
+
 def outfits_list(c, q, b):
     sql = """SELECT o.*, (SELECT count(*) FROM wears w WHERE w.outfit_id=o.id) n_wears,
         (SELECT count(*) FROM outfits v WHERE v.variant_of=o.id) n_variants FROM outfits o WHERE 1"""
@@ -156,13 +199,16 @@ def outfits_list(c, q, b):
     if q.get("status"): sql += " AND o.status=?"; p.append(q["status"])
     out = rows(c, sql + " ORDER BY CAST(substr(o.id,2) AS INT)", p)
     nm = {r[0]: r[1] for r in c.execute("SELECT id, name FROM items")}
+    gn = {r[0]: r[1] for r in c.execute("SELECT id, name FROM item_groups")}
     for r in out:
         live = W.live_slots(c, r["id"])
         r["hero"] = hero(c, "outfit", r["id"]) or (hero(c, "outfit", r["variant_of"]) if r["variant_of"] else None)
-        r["items"] = [{"slot": s["slot"], "item_id": s["item_id"], "name": nm.get(s["item_id"])} for s in live]
-        r["n_slots"] = len(live); r["n_gaps"] = sum(1 for s in live if s["item_id"] is None and s["required"])
+        r["items"] = [{"slot": s["slot"], "item_id": s["item_id"], "group_id": s.get("group_id"), "name": nm.get(s["item_id"]) or gn.get(s.get("group_id"))} for s in live]
+        r["n_slots"] = len(live); r["n_gaps"] = sum(1 for s in live if s["item_id"] is None and not s.get("group_id") and s["required"])
         r["n_changes"] = sum(1 for s in W.effective_slots(c, r["id"]) if s["origin"] in ("override", "removed") or (s["origin"] == "own" and r["variant_of"]))
-    if q.get("item"): out = [r for r in out if any(s["item_id"] == q["item"] for s in r["items"])]
+    if q.get("item"):
+        g = (one(c, "SELECT group_id FROM items WHERE id=?", (q["item"],)) or {}).get("group_id")
+        out = [r for r in out if any(s["item_id"] == q["item"] or (g and s["group_id"] == g) for s in r["items"])]
     return out
 
 def outfit_get(c, q, b, oid):
@@ -173,6 +219,14 @@ def outfit_get(c, q, b, oid):
         s.update({"item_name": it and it["name"], "item_status": it and it["status"], "item_condition": it and it["condition"],
                   "item_review": it and it["needs_review"], "hero": hero(c, "item", s["item_id"]) if s.get("item_id") else None,
                   "item_has_parts": bool(s.get("item_id") and c.execute("SELECT 1 FROM items WHERE part_of=?", (s["item_id"],)).fetchone())})
+        if s.get("item_id"):
+            g = one(c, "SELECT g.id, g.name FROM items i JOIN item_groups g ON g.id=i.group_id WHERE i.id=?", (s["item_id"],))
+            s["item_group"] = g
+        elif s.get("group_id"):
+            g = one(c, "SELECT id, name, default_item FROM item_groups WHERE id=?", (s["group_id"],))
+            s["group"] = g and {**g, "members": [{k: m[k] for k in ("id", "name", "status", "condition", "available", "ready", "default")} for m in W.group_members(c, g["id"])],
+                                "pick": W.group_pick(c, g["id"])}
+            s["hero"] = hero(c, "item", s["group"]["pick"]) if s["group"] and s["group"]["pick"] else None
         return s
     r["slots"] = []
     for s in W.effective_slots(c, oid):
@@ -224,9 +278,12 @@ def slot_create(c, q, b, oid):
         c.execute("DELETE FROM outfit_slots WHERE outfit_id=? AND base_slot_id=?", (oid, b["base_slot_id"]))
     insert(c, "outfit_slots", {"outfit_id": oid, "slot": b["slot"], "item_id": b.get("item_id"), "want": b.get("want"),
                                 "required": 0 if b.get("required") in (0, False, "0") else 1, "alternates": b.get("alternates"), "notes": b.get("notes"),
-                                "base_slot_id": b.get("base_slot_id"), "removed": 1 if b.get("removed") else 0, "with_parts": b.get("with_parts")})
+                                "base_slot_id": b.get("base_slot_id"), "removed": 1 if b.get("removed") else 0, "with_parts": b.get("with_parts"),
+                                "group_id": None if b.get("item_id") else b.get("group_id"), "pinned": 1 if b.get("pinned") else 0})
     return outfit_get(c, q, {}, oid)
 def slot_patch(c, q, b, sid):
+    if b.get("group_id"): b = {**b, "item_id": None, "with_parts": None, "pinned": 0}   # a group slot names no specific piece
+    elif b.get("item_id"): b = {**b, "group_id": None}
     update(c, "outfit_slots", int(sid), b); oid = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()[0]
     return outfit_get(c, q, {}, oid)
 def slot_delete(c, q, b, sid):
@@ -236,13 +293,13 @@ def slot_delete(c, q, b, sid):
 
 def wear_create(c, q, b):
     oid = b.get("outfit_id"); items = b.get("items")
-    if not items and oid: items = ",".join(dict.fromkeys(i for s in W.live_slots(c, oid) for i in [s["item_id"], *(s["with_parts"] or "").split(",")] if i))
+    if not items and oid: items = W.wear_items(c, oid, b.get("choose"))
     d = b.get("date") or dt.date.today().isoformat()
     c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
               (oid, b.get("event_id") or None, d, items, b.get("worked"), b.get("failed"), b.get("notes")))
     if b.get("log_items", True):
         for it in (items or "").split(","):
-            if it: c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (it, d, b.get("event_id") or None, oid))
+            if it.startswith("W"): c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (it, d, b.get("event_id") or None, oid))
     return {"ok": 1}
 def wear_patch(c, q, b, wid): update(c, "wears", int(wid), b); return {"ok": 1}
 def wear_delete(c, q, b, wid): c.execute("DELETE FROM wears WHERE id=?", (wid,)); return {"ok": 1}
@@ -333,6 +390,19 @@ def issues(c, q, b):
             if k == "damaged-item": f.append({"label": "Log it repaired", "method": "POST", "path": f"/api/items/{i}/events", "body": {"kind": "repaired", "detail": "repaired (from Issues)"}})
             else: f.append({"label": "Make it a gap", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"item_id": None, "want": f"replacement for {nm.get(i, i)}"}})
             if k == "gone-item": f.append({"label": "Retire this outfit", "method": "PATCH", "path": f"/api/outfits/{o}", "body": {"status": "retired"}})
+        elif k == "group-candidate":
+            g = x["group_id"]; gname = one(c, "SELECT name FROM item_groups WHERE id=?", (g,))["name"]
+            f.append({"label": f"Use group: any {gname}", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"group_id": g}})
+            f.append({"label": f"Keep {i} specifically", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"pinned": 1}})
+        elif k == "group-empty":
+            f.append({"label": "Swap…", "pick": "item", "slot": x["slot"], "method": "PATCH", "path": f"/api/slots/{sid}", "field": "item_id"})
+            f.append({"label": "Make it a gap", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"group_id": None, "want": "replacement for group " + x["group_id"]}})
+            f.append({"label": "Retire this outfit", "method": "PATCH", "path": f"/api/outfits/{o}", "body": {"status": "retired"}})
+        elif k == "group-default-gone":
+            g = x["group_id"]
+            for m in W.group_members(c, g):
+                if m["ready"]: f.append({"label": f"Make {m['id']} {m['name']} the default", "method": "PATCH", "path": f"/api/groups/{g}", "body": {"default_item": m["id"]}})
+            f.append({"label": "No default", "method": "PATCH", "path": f"/api/groups/{g}", "body": {"default_item": None}})
         elif k == "gone-backup":
             f.append({"label": "Remove this backup", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"alternates": minus(r.get("alternates"), i)}})
         elif k == "gone-part":
@@ -368,6 +438,7 @@ def issues(c, q, b):
         x["fixes"] = f
         x["outfit_name"] = oname.get(o); x["item_name"] = nm.get(i)
         x["hero"] = hero(c, "item", i) if i else (hero(c, "outfit", o) if o else None)
+        if x.get("group_id"): x["group_name"] = (one(c, "SELECT name FROM item_groups WHERE id=?", (x["group_id"],)) or {}).get("name")
         x["affects"] = [{"id": v, "name": oname.get(v)} for v in x.get("affects", [])]
         out.append(x)
     return {"kinds": {k: {"severity": v[0], "heading": v[1], "about": v[2]} for k, v in W.ISSUE_KINDS.items()}, "issues": out}
@@ -463,6 +534,8 @@ ROUTES = [
     ("GET", r"/api/meta", meta), ("GET", r"/api/items", items_list), ("POST", r"/api/items", items_create),
     ("GET", r"/api/items/(W\d+)", item_get), ("PATCH", r"/api/items/(W\d+)", item_patch), ("DELETE", r"/api/items/(W\d+)", item_delete),
     ("POST", r"/api/items/(W\d+)/events", item_event), ("POST", r"/api/items/(W\d+)/merge", item_merge), ("DELETE", r"/api/item-events/(\d+)", item_event_delete),
+    ("GET", r"/api/groups", groups_list), ("POST", r"/api/groups", groups_create),
+    ("GET", r"/api/groups/(G\d+)", group_get), ("PATCH", r"/api/groups/(G\d+)", group_patch), ("DELETE", r"/api/groups/(G\d+)", group_delete),
     ("GET", r"/api/outfits", outfits_list), ("POST", r"/api/outfits", outfits_create),
     ("GET", r"/api/outfits/(O\d+)", outfit_get), ("PATCH", r"/api/outfits/(O\d+)", outfit_patch), ("DELETE", r"/api/outfits/(O\d+)", outfit_delete),
     ("POST", r"/api/outfits/(O\d+)/slots", slot_create), ("POST", r"/api/outfits/(O\d+)/variant", outfit_variant), ("POST", r"/api/outfits/(O\d+)/detach", outfit_detach), ("PATCH", r"/api/slots/(\d+)", slot_patch), ("DELETE", r"/api/slots/(\d+)", slot_delete),
