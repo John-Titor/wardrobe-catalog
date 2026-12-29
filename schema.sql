@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS item_events (    -- append-only ledger
   item_id TEXT NOT NULL REFERENCES items(id),
   date TEXT, kind TEXT NOT NULL,  -- ordered|received|acquired|worn|damaged|repaired|shined|lent|returned|sold|retired|note
   detail TEXT, event_id TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  wear_id INTEGER                 -- v8: the wear that logged this 'worn' entry (shared entries pass to another wear on delete)
 );
 
 CREATE TABLE IF NOT EXISTS outfits (
@@ -122,7 +123,8 @@ CREATE TABLE IF NOT EXISTS wears (          -- what was actually worn, and how i
   outfit_id TEXT REFERENCES outfits(id),
   event_id TEXT REFERENCES events(id),
   date TEXT, items TEXT,          -- comma item ids actually worn (may differ from outfit); a G… id = one of that group, unspecified
-  worked TEXT, failed TEXT, notes TEXT
+  worked TEXT, failed TEXT, notes TEXT,
+  lost_outfit TEXT                -- v8: 'O013 name' when its outfit was deleted (Issues: re-attach or delete)
 );
 
 CREATE TABLE IF NOT EXISTS photos (         -- read-only index of Photos.app assets

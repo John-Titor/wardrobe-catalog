@@ -303,7 +303,9 @@ def outfit_delete(c, q, b, oid):
     for (v,) in c.execute("SELECT id FROM outfits WHERE variant_of=?", (oid,)).fetchall():   # children keep their look
         W.detach_variant(c, v)
     c.execute("DELETE FROM outfit_slots WHERE outfit_id=?", (oid,)); c.execute("DELETE FROM photo_links WHERE target_id=?", (oid,))
-    c.execute("UPDATE wears SET outfit_id=NULL WHERE outfit_id=?", (oid,)); c.execute("DELETE FROM outfits WHERE id=?", (oid,)); return {"deleted": oid}
+    name = (one(c, "SELECT name FROM outfits WHERE id=?", (oid,)) or {}).get("name") or ""
+    c.execute("UPDATE wears SET lost_outfit=?, outfit_id=NULL WHERE outfit_id=?", (f"{oid} {name}".strip(), oid))
+    c.execute("DELETE FROM outfits WHERE id=?", (oid,)); return {"deleted": oid}
 def as_slot_fill(b):
     """The pickers return W… or G…: a G… in item_id means 'any of that group'."""
     if str(b.get("item_id") or "").upper().startswith("G"): b = {**b, "group_id": b["item_id"].upper(), "item_id": None}
@@ -338,25 +340,23 @@ def wear_create(c, q, b):
     oid = b.get("outfit_id"); items = b.get("items")
     if not items and oid: items = W.wear_items(c, oid, b.get("choose"))
     d = b.get("date") or dt.date.today().isoformat()
-    c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
-              (oid, b.get("event_id") or None, d, items, b.get("worked"), b.get("failed"), b.get("notes")))
+    wid = c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
+              (oid, b.get("event_id") or None, d, items, b.get("worked"), b.get("failed"), b.get("notes"))).lastrowid
     added, skipped = [], []
     if b.get("log_items", True):
         for it in (items or "").split(","):
-            if it.startswith("W"): (added if W.log_worn(c, it, d, b.get("event_id"), oid) else skipped).append(it)
+            if it.startswith("W"): (added if W.log_worn(c, it, d, b.get("event_id"), oid, wid) else skipped).append(it)
     return {"ok": 1, "logged": added, "already": skipped}
-def wear_patch(c, q, b, wid): update(c, "wears", int(wid), b); return {"ok": 1}
+def wear_patch(c, q, b, wid):
+    if b.get("outfit_id"): b = {**b, "lost_outfit": None}          # re-attached
+    update(c, "wears", int(wid), b); return {"ok": 1}
 def wear_delete(c, q, b, wid):
-    """Delete a wear. With {"with_worn": true}, also remove the 'worn' history entries it created (same pieces, date and event)."""
+    """Delete a wear. Its 'worn' entries pass to another wear that shares them; otherwise they're deleted with {"with_worn": true}
+    or kept as plain history."""
     w = one(c, "SELECT * FROM wears WHERE id=?", (int(wid),))
     if not w: raise HTTPError(404, "no such wear")
-    n = 0
-    if b.get("with_worn"):
-        for it in [x for x in (w["items"] or "").split(",") if x.startswith("W")]:
-            n += c.execute("DELETE FROM item_events WHERE item_id=? AND kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')",
-                           (it, w["date"], w["event_id"])).rowcount
+    n = W.release_worn(c, w, delete=bool(b.get("with_worn")))
     c.execute("DELETE FROM wears WHERE id=?", (int(wid),)); return {"ok": 1, "worn_removed": n}
-
 def events_list(c, q, b):
     out = rows(c, """SELECT e.*, (SELECT count(*) FROM wears w WHERE w.event_id=e.id) n_wears FROM events e
         ORDER BY coalesce(e.start_date,'') DESC""")

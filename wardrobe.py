@@ -151,7 +151,7 @@ ITEM_REQUIRES_TABLE = """CREATE TABLE IF NOT EXISTS item_requires (
   requires TEXT NOT NULL,         -- W… (that piece) or G… (any piece of that group)
   note TEXT,
   PRIMARY KEY (item_id, requires))"""
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 def _migration_steps(c):
     """(version, needed?, statements). Each step is detected by what it adds, applied in one transaction, and stamps its version.
@@ -187,6 +187,14 @@ def _migration_steps(c):
         # v7: hard dependencies — wearing a piece always brings these (breast forms / hip pads for an implant suit…)
         (7, lambda: not has("item_requires"), [
             ITEM_REQUIRES_TABLE, "CREATE INDEX IF NOT EXISTS ix_requires_target ON item_requires(requires)"]),
+        # v8: which wear created each 'worn' entry (so deleting a wear only takes its own entries), and which outfit a wear
+        # lost when that outfit was deleted (so only those are reported, not wears logged without an outfit on purpose)
+        (8, lambda: "wear_id" not in cl("item_events"), [
+            "ALTER TABLE item_events ADD COLUMN wear_id INTEGER",
+            "ALTER TABLE wears ADD COLUMN lost_outfit TEXT",
+            """UPDATE item_events SET wear_id = (SELECT w.id FROM wears w WHERE w.outfit_id = item_events.detail
+                 AND coalesce(w.date,'') = coalesce(item_events.date,'') AND coalesce(w.event_id,'') = coalesce(item_events.event_id,'')
+                 AND ','||coalesce(w.items,'')||',' LIKE '%,'||item_events.item_id||',%' ORDER BY w.id LIMIT 1) WHERE kind='worn'"""]),
     ]
 
 def pre_upgrade_copy(c, v):
@@ -497,12 +505,12 @@ def find_issues(c):
                 add("stale-override", outfit_id=oid, slot_id=e["id"], slot=e["slot"], removed=bool(e["removed"]), origin="stale",
                     text=f"{e['slot']}: {what} piece the base no longer has")
     evs = {r[0]: r[1] for r in c.execute("SELECT id, name FROM events")}
-    for w in c.execute("SELECT id, outfit_id, event_id, date, items, worked, failed FROM wears").fetchall():
-        lost_o = not w["outfit_id"] or w["outfit_id"] not in outfits
+    for w in c.execute("SELECT id, outfit_id, event_id, date, items, worked, failed, lost_outfit FROM wears").fetchall():
+        lost_o = (not w["outfit_id"] and w["lost_outfit"]) or (w["outfit_id"] and w["outfit_id"] not in outfits)
         lost_e = w["event_id"] and w["event_id"] not in evs
         if lost_o or lost_e:
             where = (f"{w['event_id']} {evs.get(w['event_id'], '(deleted event)')}" if w["event_id"] else "no event")
-            why_ = "its outfit was deleted" if lost_o else "its event was deleted"
+            why_ = (f"its outfit {w['lost_outfit'] or w['outfit_id']} was deleted") if lost_o else "its event was deleted"
             add("orphan-wear", wear_id=w["id"], event_id=w["event_id"] if not lost_e else None,
                 text=f"{w['date'] or '?'} · {where} — {why_}" + (f" · pieces: {w['items']}" if w["items"] else "") +
                      (f" · worked: {w['worked']}" if w["worked"] else "") + (f" · failed: {w['failed']}" if w["failed"] else ""))
@@ -816,22 +824,41 @@ def wear_items(c, oid, choose=None):
             out.append(choose.get(q["ref"]) or q["ref"])     # a group requirement stays "one of these" unless chosen
     return ",".join(dict.fromkeys(x for x in out if x))
 
-def log_worn(c, item, date, event_id=None, detail=None):
+def log_worn(c, item, date, event_id=None, detail=None, wear_id=None):
     """Add a 'worn' history entry unless the piece already has one for this date and event (e.g. a wear re-logged after an
-    outfit was rebuilt as a variant). Returns True if one was added."""
+    outfit was rebuilt as a variant). One entry per piece per (date, event): two wears at the same event on the same day —
+    or two event-less wears on the same day — share it. Returns True if one was added."""
     if c.execute("SELECT 1 FROM item_events WHERE item_id=? AND kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')",
                  (item, date, event_id or None)).fetchone(): return False
-    c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (item, date, event_id or None, detail)); return True
+    c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail,wear_id) VALUES(?,?,'worn',?,?,?)", (item, date, event_id or None, detail, wear_id)); return True
+
+def release_worn(c, wear, delete=False):
+    """A wear is going away: its 'worn' entries pass to another remaining wear that lists the same piece on the same date and
+    event; otherwise they're deleted (delete=True) or kept as plain history (delete=False). Returns how many were deleted."""
+    n = 0
+    legacy = {wear["outfit_id"], (wear.get("lost_outfit") or "").split(" ")[0]} - {None, ""}
+    rows = c.execute("""SELECT id, item_id, wear_id FROM item_events WHERE kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')
+                        AND (wear_id=? OR (wear_id IS NULL AND detail IN (%s)))""" % ",".join("?" * len(legacy) or ["NULL"]),
+                     (wear["date"], wear["event_id"], wear["id"], *legacy)).fetchall()
+    listed = set((wear["items"] or "").split(","))
+    for eid, item, wid in rows:
+        if wid is None and item not in listed: continue
+        other = c.execute("""SELECT id FROM wears WHERE id<>? AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')
+                             AND ','||coalesce(items,'')||',' LIKE ? ORDER BY id LIMIT 1""", (wear["id"], wear["date"], wear["event_id"], f"%,{item},%")).fetchone()
+        if other: c.execute("UPDATE item_events SET wear_id=? WHERE id=?", (other[0], eid))
+        elif delete: c.execute("DELETE FROM item_events WHERE id=?", (eid,)); n += 1
+        else: c.execute("UPDATE item_events SET wear_id=NULL WHERE id=?", (eid,))
+    return n
 
 def cmd_wear(a):
     c = db(); items = a.items
     if not items and a.outfit:
         items = wear_items(c, a.outfit)
     d = a.date or dt.date.today().isoformat()
-    c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
-              (a.outfit, a.event, d, items, a.worked, a.failed, a.notes))
+    wid = c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
+              (a.outfit, a.event, d, items, a.worked, a.failed, a.notes)).lastrowid
     for it in (items or "").split(","):
-        if it.startswith("W") and not log_worn(c, it, d, a.event, a.outfit): print(f"{it}: already logged as worn {d}" + (f" at {a.event}" if a.event else ""), file=sys.stderr)
+        if it.startswith("W") and not log_worn(c, it, d, a.event, a.outfit, wid): print(f"{it}: already logged as worn {d}" + (f" at {a.event}" if a.event else ""), file=sys.stderr)
     c.commit(); print("ok")
 
 def cmd_link(a):
