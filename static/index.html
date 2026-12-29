@@ -757,7 +757,13 @@ function slotsSection(rec, draw) {
   const removedRow = s => h("div", { class: "row gone" }, h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
     h("div", { class: "grow" }, h("s", {}, s.item_id ? s.item_id + " " + s.item_name : "gap — " + (s.want || "")), h("span", { class: "chip", style: "margin-left:6px" }, "removed in this variant")),
     h("button", { class: "sm", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.override_id)) }, "↺ restore"));
-  const rows = rec.slots.map(s => s.origin === "inherited" ? inheritedRow(s) : s.origin === "removed" ? removedRow(s) : h("div", { class: "row" + (s.item_id ? "" : " gap") },
+  const staleRow = s => h("div", { class: "row gone", title: "This variant change points at a piece the base outfit no longer has, so it isn't counted" },
+    h("div", { class: "mini" }, img(s.hero, "")), h("div", { style: "width:105px" }, h("span", { class: "small" }, s.slot)),
+    h("div", { class: "grow" }, h("s", {}, s.removed ? "removal" : (s.item_id ? s.item_id + " " + s.item_name : s.group?.name || s.want || "gap")),
+      h("span", { class: "chip warn", style: "margin-left:6px" }, "lost its base piece")),
+    s.removed ? null : h("button", { class: "sm", title: "Keep this piece as an addition to the variant", onclick: async () => draw(await api("PATCH", "/api/slots/" + s.id, { base_slot_id: null })) }, "keep as addition"),
+    h("button", { class: "sm", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "✕ delete"));
+  const rows = rec.slots.map(s => s.origin === "stale" ? staleRow(s) : s.origin === "inherited" ? inheritedRow(s) : s.origin === "removed" ? removedRow(s) : h("div", { class: "row" + (s.item_id ? "" : " gap") },
     s.item_id ? h("div", { class: "mini" }, img(s.hero, "")) : null,
     h("div", { style: "width:105px" }, select(META.slots, s.slot, e => upd(s.id, { slot: e.target.value }), null)),
     h("div", { class: "grow" },
@@ -782,7 +788,7 @@ function slotsSection(rec, draw) {
     s.origin === "override" ? h("button", { class: "sm", title: "Go back to the base outfit's piece", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "↺ revert")
       : h("button", { class: "sm", title: "Remove slot", onclick: async () => draw(await api("DELETE", "/api/slots/" + s.id)) }, "✕")));
   const slotSel = select(META.slots, "base", null, null);
-  const live = rec.slots.filter(s => s.origin !== "removed").length;
+  const live = rec.slots.filter(s => s.origin !== "removed" && s.origin !== "stale").length;
   return section(`Pieces (${live})`, h("div", { class: "list" }, rows,
     h("div", { class: "row" }, h("div", { style: "width:105px" }, slotSel), h("span", { class: "grow muted small" }, "add a slot"),
       h("button", { class: "sm pri", onclick: async () => { const t = await pickTarget(["item"], "Add " + slotSel.value, slotSel.value, { groups: true }); if (t) draw(await api("POST", `/api/outfits/${rec.id}/slots`, { slot: slotSel.value, item_id: t })); } }, "+ item"),

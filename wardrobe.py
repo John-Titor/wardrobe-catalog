@@ -220,29 +220,69 @@ def migrate(c):
 # ---------- variants & parts ----------
 def effective_slots(c, oid, _seen=None):
     """An outfit's pieces after inheritance. Each row is a dict of outfit_slots columns plus:
-       origin = own | inherited | override | removed; from_outfit (where an inherited row lives);
-       replaces = the base row an override/removal applies to. Callers that count usage skip 'removed'."""
+       origin = own | inherited | override | removed | stale; from_outfit (where an inherited row lives);
+       replaces = the base row an override/removal applies to;
+       lineage = every row id this piece stands for (the base row, plus overrides of it on the way down). A variant's
+       override/removal matches a base piece if its base_slot_id is anywhere in that lineage, so a middle variant
+       customising a piece doesn't cut its descendants off. 'stale' = an override/removal whose base piece no longer exists
+       (never counted as a piece; reported by Issues). Callers that count usage use live_slots()."""
     _seen = set(_seen or ())
     if oid in _seen: return []                           # cycle guard
     _seen.add(oid)
     o = c.execute("SELECT variant_of FROM outfits WHERE id=?", (oid,)).fetchone()
     own = [dict(r) for r in c.execute("SELECT * FROM outfit_slots WHERE outfit_id=? ORDER BY id", (oid,))]
     if not o or not o[0]:
-        return [{**r, "origin": "own"} for r in own]
+        return [{**r, "origin": "stale" if r["base_slot_id"] is not None else "own", "lineage": [r["id"]]} for r in own]
     base = effective_slots(c, o[0], _seen)
-    base_ids = {b["id"] for b in base}
-    over = {r["base_slot_id"]: r for r in own if r["base_slot_id"] in base_ids}
-    out = []
+    out, used = [], set()
     for b in base:
-        if b["origin"] == "removed": continue           # removed further up stays removed
-        r = over.get(b["id"])
-        if r is None: out.append({**b, "origin": "inherited", "from_outfit": b.get("from_outfit") or b["outfit_id"]})
-        elif r["removed"]: out.append({**b, "origin": "removed", "override_id": r["id"], "replaces": b})
-        else: out.append({**r, "origin": "override", "replaces": b})
-    out += [{**r, "origin": "own"} for r in own if r["base_slot_id"] not in base_ids and not r["removed"]]
+        if b["origin"] in ("removed", "stale"): continue        # removed further up stays removed
+        keys = set(b["lineage"])
+        cand = [r for r in own if r["id"] not in used and r["base_slot_id"] in keys]
+        r = next((x for x in cand if x["base_slot_id"] == b["id"]), None) or (cand[0] if cand else None)
+        if r is None: out.append({**b, "origin": "inherited", "from_outfit": b.get("from_outfit") or b["outfit_id"]}); continue
+        used.add(r["id"])
+        if r["removed"]: out.append({**b, "origin": "removed", "override_id": r["id"], "replaces": b})
+        else: out.append({**r, "origin": "override", "replaces": b, "lineage": b["lineage"] + [r["id"]]})
+    for r in own:
+        if r["id"] in used: continue
+        if r["base_slot_id"] is None and not r["removed"]: out.append({**r, "origin": "own", "lineage": [r["id"]]})
+        else: out.append({**r, "origin": "stale", "lineage": [r["id"]]})
     return out
 
-def live_slots(c, oid): return [s for s in effective_slots(c, oid) if s["origin"] != "removed"]
+def live_slots(c, oid): return [s for s in effective_slots(c, oid) if s["origin"] not in ("removed", "stale")]
+
+def descendants(c, oid):
+    out, todo = [], [oid]
+    while todo:
+        x = todo.pop(0)
+        for (v,) in c.execute("SELECT id FROM outfits WHERE variant_of=? ORDER BY id", (x,)).fetchall():
+            if v not in out and v != oid: out.append(v); todo.append(v)
+    return out
+
+def repair_descendants(c, oid, remap=None):
+    """After rows of `oid` changed id or disappeared, keep its variants' overrides/removals pointing at the right pieces.
+    `remap` = {old row id: new row id}. An override whose base piece is truly gone becomes an addition (its descendants are
+    re-pointed at it); a removal of a gone piece is dropped."""
+    for child in [r[0] for r in c.execute("SELECT id FROM outfits WHERE variant_of=? ORDER BY id", (oid,)).fetchall()]:
+        rm = dict(remap or {})
+        for k, v in rm.items():
+            c.execute("UPDATE outfit_slots SET base_slot_id=? WHERE outfit_id=? AND base_slot_id=?", (v, child, k))
+        keys = {k for e in effective_slots(c, oid) if e["origin"] not in ("removed", "stale") for k in e["lineage"]}
+        for rid, ref, removed in c.execute("SELECT id, base_slot_id, removed FROM outfit_slots WHERE outfit_id=? AND base_slot_id IS NOT NULL", (child,)).fetchall():
+            if ref in keys: continue
+            if removed: c.execute("DELETE FROM outfit_slots WHERE id=?", (rid,))
+            else: c.execute("UPDATE outfit_slots SET base_slot_id=NULL WHERE id=?", (rid,)); rm[ref] = rid
+        repair_descendants(c, child, rm)
+
+def delete_slot(c, sid):
+    """Delete one slot row and keep variants consistent. Reverting an override re-points descendants at the base piece;
+    deleting a real piece turns descendants' swaps of it into additions and drops their removals of it."""
+    r = c.execute("SELECT id, outfit_id, base_slot_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()
+    if not r: raise ValueError("no such slot")
+    c.execute("DELETE FROM outfit_slots WHERE id=?", (sid,))
+    repair_descendants(c, r[1], {r[0]: r[2]} if r[2] is not None else None)
+    return r[1]
 
 # ---------- interchangeable groups ----------
 GONE_STATUS = ("sold", "gifted", "retired", "lost"); GONE_COND = ("retired", "passed on")
@@ -342,22 +382,24 @@ def item_ancestors(c, iid):
 
 def attach_variant(c, oid, base):
     """Make standalone outfit `oid` a variant of `base`, keeping only its differences:
-       same slot + same item as a base piece → inherited; same slot, different item → swap; base pieces it lacks → removed; the rest → additions."""
+       same slot + same item as a base piece → inherited; same slot, different item → swap; base pieces it lacks → removed; the rest → additions.
+       Rows of `oid` keep their ids where they survive; `oid`'s own variants are re-pointed (repair_descendants)."""
     own = [dict(r) for r in c.execute("SELECT * FROM outfit_slots WHERE outfit_id=? ORDER BY id", (oid,))]
-    base_rows = live_slots(c, base); used = set()
+    base_rows = live_slots(c, base); used = set(); remap = {}
     c.execute("UPDATE outfits SET variant_of=? WHERE id=?", (base, oid))
     for r in own:
         same = next((b for b in base_rows if b["id"] not in used and b["slot"] == r["slot"] and b["item_id"] == r["item_id"] and b.get("group_id") == r.get("group_id") and b["want"] == r["want"]), None)
         if same:
             used.add(same["id"])
             if (r["alternates"], r["with_parts"], r["notes"], r["required"], r.get("pinned")) == (same["alternates"], same["with_parts"], same["notes"], same["required"], same.get("pinned")):
-                c.execute("DELETE FROM outfit_slots WHERE id=?", (r["id"],)); continue
+                c.execute("DELETE FROM outfit_slots WHERE id=?", (r["id"],)); remap[r["id"]] = same["id"]; continue
             c.execute("UPDATE outfit_slots SET base_slot_id=? WHERE id=?", (same["id"], r["id"])); continue
         swap = next((b for b in base_rows if b["id"] not in used and b["slot"] == r["slot"]), None)
         if swap: used.add(swap["id"]); c.execute("UPDATE outfit_slots SET base_slot_id=? WHERE id=?", (swap["id"], r["id"]))
     for b in base_rows:
         if b["id"] not in used:
             c.execute("INSERT INTO outfit_slots(outfit_id,slot,base_slot_id,removed) VALUES(?,?,?,1)", (oid, b["slot"], b["id"]))
+    repair_descendants(c, oid, remap)
 
 ISSUE_KINDS = {   # kind: (severity, heading, explanation)
     "gone-item":      ("problem", "Outfits using pieces you no longer have", "A piece in the outfit is retired, sold, gifted, lost or passed on."),
@@ -375,6 +417,7 @@ ISSUE_KINDS = {   # kind: (severity, heading, explanation)
     "unknown-maker":  ("warning", "Items with an unknown maker", "The maker record was deleted or mistyped."),
     "missing-parent": ("problem", "Broken links", "A variant's base outfit, or a part's parent item, no longer exists."),
     "group-candidate":("info",    "Pieces that could be a group slot", "This slot names one piece of an interchangeable group. Use the group (any of them will do), or keep this specific piece."),
+    "stale-override": ("warning", "Variant changes that lost their base piece", "A variant swaps or removes a piece its base outfit no longer has. It isn't counted as a piece; keep it as an addition, or delete it."),
     "orphan-wear":    ("warning", "Wears whose outfit was deleted", "A logged wear no longer points at an outfit (or at an event that still exists). Attach it to an outfit, or delete it."),
     "review":         ("info",    "Records still flagged for review", "Machine-seeded guesses waiting for your confirmation."),
 }
@@ -446,6 +489,13 @@ def find_issues(c):
         if d and (d not in items or gone(d) or items[d]["group_id"] != gid):
             add("group-default-gone", group_id=gid, item_id=d if d in items else None,
                 text=f"{gid} {g['name']}: default {d} {items.get(d, {}).get('name', '(deleted)')} is " + (why(d) if d in items and gone(d) else "no longer in the group"))
+    for oid, o in outfits.items():
+        if not active(oid): continue
+        for e in effective_slots(c, oid):
+            if e["origin"] == "stale":
+                what = "removal of a" if e["removed"] else (f"swap to {e['item_id']} {items.get(e['item_id'], {}).get('name', '')}" if e["item_id"] else "swap")
+                add("stale-override", outfit_id=oid, slot_id=e["id"], slot=e["slot"], removed=bool(e["removed"]), origin="stale",
+                    text=f"{e['slot']}: {what} piece the base no longer has")
     evs = {r[0]: r[1] for r in c.execute("SELECT id, name FROM events")}
     for w in c.execute("SELECT id, outfit_id, event_id, date, items, worked, failed FROM wears").fetchall():
         lost_o = not w["outfit_id"] or w["outfit_id"] not in outfits
@@ -465,13 +515,22 @@ def find_issues(c):
     return sorted(out, key=lambda x: (order[x["severity"]], list(ISSUE_KINDS).index(x["kind"])))
 
 def detach_variant(c, oid):
-    """Turn a variant into a standalone outfit: copy its effective pieces into its own rows, drop overrides."""
-    rows = live_slots(c, oid)
-    c.execute("DELETE FROM outfit_slots WHERE outfit_id=?", (oid,))
-    for s in rows:
-        c.execute("INSERT INTO outfit_slots(outfit_id,slot,item_id,want,required,alternates,notes,with_parts,group_id,pinned) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                  (oid, s["slot"], s["item_id"], s["want"], s["required"], s["alternates"], s["notes"], s["with_parts"], s.get("group_id"), s.get("pinned") or 0))
+    """Turn a variant into a standalone outfit with the same pieces. Own rows and overrides keep their ids (overrides just
+    lose their link), inherited pieces are copied in, removals go; `oid`'s own variants are re-pointed at the new rows."""
+    eff = effective_slots(c, oid); remap = {}
+    if not c.execute("SELECT variant_of FROM outfits WHERE id=?", (oid,)).fetchone()[0]: return
+    for e in eff:
+        if e["origin"] == "own": new = e["id"]
+        elif e["origin"] == "override":
+            c.execute("UPDATE outfit_slots SET base_slot_id=NULL WHERE id=?", (e["id"],)); new = e["id"]
+        elif e["origin"] == "inherited":
+            new = c.execute("INSERT INTO outfit_slots(outfit_id,slot,item_id,want,required,alternates,notes,with_parts,group_id,pinned) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (oid, e["slot"], e["item_id"], e["want"], e["required"], e["alternates"], e["notes"], e["with_parts"], e.get("group_id"), e.get("pinned") or 0)).lastrowid
+        elif e["origin"] == "removed": c.execute("DELETE FROM outfit_slots WHERE id=?", (e["override_id"],)); continue
+        else: continue                                         # stale rows stay (and stay reported)
+        for k in e["lineage"]: remap[k] = new
     c.execute("UPDATE outfits SET variant_of=NULL WHERE id=?", (oid,))
+    repair_descendants(c, oid, remap)
 
 def db():
     global _MIGRATED
@@ -624,8 +683,9 @@ def merge_items(c, target, source):
     c.execute("UPDATE item_events SET item_id=? WHERE item_id=?", (target, source))
     c.execute("UPDATE outfit_slots SET item_id=? WHERE item_id=?", (target, source))
     # if both were in the same slot of one outfit, keep only the first of the now-identical slots
-    c.execute("""DELETE FROM outfit_slots WHERE item_id=? AND id NOT IN
-                 (SELECT min(id) FROM outfit_slots WHERE item_id=? GROUP BY outfit_id, slot)""", (target, target))
+    for (dup,) in c.execute("""SELECT id FROM outfit_slots WHERE item_id=? AND id NOT IN
+                 (SELECT min(id) FROM outfit_slots WHERE item_id=? GROUP BY outfit_id, slot)""", (target, target)).fetchall():
+        delete_slot(c, dup)
     def swap(lst):
         ids = [target if x == source else x for x in (lst or "").split(",") if x]
         return ",".join(dict.fromkeys(ids)) or None
@@ -689,7 +749,7 @@ def cmd_outfit(a):
         c.execute("INSERT INTO outfit_slots(outfit_id,slot,item_id,want,required,alternates,notes,group_id) VALUES(?,?,?,?,?,?,?,?)",
                   (oid, slot, item, want, 0 if a.optional else 1, a.alt, a.notes, grp)); c.commit(); print("ok")
     elif a.op == "unslot":  # outfit unslot <slot row id>
-        c.execute("DELETE FROM outfit_slots WHERE id=?", (a.args[0],)); c.commit(); print("ok")
+        delete_slot(c, int(a.args[0])); c.commit(); print("ok")
     elif a.op == "variant":  # outfit variant O006 "Maid kitty — pink"   → new outfit inheriting O006's pieces
         i = next_id(c, "outfits"); base = c.execute("SELECT status FROM outfits WHERE id=?", (a.args[0],)).fetchone()
         if not base: sys.exit("no such outfit")

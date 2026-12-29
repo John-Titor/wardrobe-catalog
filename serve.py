@@ -313,9 +313,11 @@ def slot_create(c, q, b, oid):
     b = as_slot_fill(b)
     if not b.get("slot"): raise HTTPError(400, "slot required")
     if b.get("base_slot_id"):   # an override in a variant: replace (item_id/want) or drop (removed=1) one of the base's pieces
-        base_ids = {s["id"] for s in W.effective_slots(c, (one(c, "SELECT variant_of FROM outfits WHERE id=?", (oid,)) or {}).get("variant_of") or "")}
-        if int(b["base_slot_id"]) not in base_ids: raise HTTPError(400, "that piece isn't inherited by this outfit")
-        c.execute("DELETE FROM outfit_slots WHERE outfit_id=? AND base_slot_id=?", (oid, b["base_slot_id"]))
+        base = (one(c, "SELECT variant_of FROM outfits WHERE id=?", (oid,)) or {}).get("variant_of") or ""
+        piece = next((e for e in W.effective_slots(c, base) if e["origin"] not in ("removed", "stale") and int(b["base_slot_id"]) in e["lineage"]), None)
+        if not piece: raise HTTPError(400, "that piece isn't inherited by this outfit")
+        b = {**b, "base_slot_id": piece["id"]}
+        for k in piece["lineage"]: c.execute("DELETE FROM outfit_slots WHERE outfit_id=? AND base_slot_id=?", (oid, k))   # one override per piece
     insert(c, "outfit_slots", {"outfit_id": oid, "slot": b["slot"], "item_id": b.get("item_id"), "want": b.get("want"),
                                 "required": 0 if b.get("required") in (0, False, "0") else 1, "alternates": b.get("alternates"), "notes": b.get("notes"),
                                 "base_slot_id": b.get("base_slot_id"), "removed": 1 if b.get("removed") else 0, "with_parts": b.get("with_parts"),
@@ -328,9 +330,9 @@ def slot_patch(c, q, b, sid):
     update(c, "outfit_slots", int(sid), b); oid = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()[0]
     return outfit_get(c, q, {}, oid)
 def slot_delete(c, q, b, sid):
-    r = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()
-    if not r: raise HTTPError(404, "no such slot")
-    c.execute("DELETE FROM outfit_slots WHERE id=?", (sid,)); return outfit_get(c, q, {}, r[0])
+    try: oid = W.delete_slot(c, int(sid))
+    except ValueError: raise HTTPError(404, "no such slot")
+    return outfit_get(c, q, {}, oid)
 
 def wear_create(c, q, b):
     oid = b.get("outfit_id"); items = b.get("items")
@@ -460,6 +462,11 @@ def issues(c, q, b):
             f.append({"label": f"{i} no longer needs it", "method": "DELETE", "path": f"/api/items/{i}/requires/{x['required']}"} if c.execute(
                 "SELECT 1 FROM item_requires WHERE item_id=? AND requires=?", (i, x["required"])).fetchone() else {"label": "Open the requiring piece", "nav": f"#items:{i}"})
             f.append({"label": "Retire this outfit", "method": "PATCH", "path": f"/api/outfits/{o}", "body": {"status": "retired"}})
+        elif k == "stale-override":
+            if x.get("removed"): f.append({"label": "Delete this leftover removal", "method": "DELETE", "path": f"/api/slots/{sid}"})
+            else:
+                f.append({"label": "Keep it as an addition", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"base_slot_id": None}})
+                f.append({"label": "Delete it", "method": "DELETE", "path": f"/api/slots/{sid}"})
         elif k == "orphan-wear":
             wid = x["wear_id"]
             f.append({"label": "Attach to outfit…", "pick": "outfit", "method": "PATCH", "path": f"/api/wears/{wid}", "field": "outfit_id"})
