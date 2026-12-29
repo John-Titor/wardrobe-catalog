@@ -553,9 +553,14 @@ def init_schema(c):
     c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(SCHEMA_VERSION),)); c.commit()
 
 def next_id(c, table):
+    """Next W/O/E/G id. Never reuses one: a per-prefix high-water mark in meta ('last_id_W' …) remembers the highest id
+    ever issued, so deleting the newest record doesn't hand its id (and any wear lists / labels naming it) to a new one."""
     p = PREFIX[table]
-    r = c.execute(f"SELECT id FROM {table} WHERE id LIKE ? ORDER BY CAST(substr(id,2) AS INT) DESC LIMIT 1", (p + "%",)).fetchone()
-    return f"{p}{(int(r[0][1:]) + 1 if r else 1):03d}"
+    r = c.execute(f"SELECT max(CAST(substr(id,2) AS INT)) FROM {table} WHERE id LIKE ?", (p + "%",)).fetchone()
+    hw = c.execute("SELECT value FROM meta WHERE key=?", (f"last_id_{p}",)).fetchone()
+    n = max(r[0] or 0, int(hw[0]) if hw else 0) + 1
+    c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"last_id_{p}", str(n)))
+    return f"{p}{n:03d}"
 
 def cols(c, table): return [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
 def table_for(i): return {"W": "items", "O": "outfits", "E": "events", "G": "item_groups"}.get(i[:1].upper())
