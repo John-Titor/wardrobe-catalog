@@ -653,6 +653,14 @@ class H(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items(): self.send_header(k, v)
         self.end_headers(); self.wfile.write(data)
     def route(self, method):
+        # Only answer requests addressed to this server by its own name. A page on another site whose domain was re-pointed
+        # at 127.0.0.1 (DNS rebinding) sends its own Host and is refused; writes must come from this page (or a non-browser client).
+        port = self.server.server_address[1]
+        mine = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        if (self.headers.get("Host") or "").lower() not in mine: return self.send(421, {"error": "wrong host"})
+        if method != "GET":
+            origin = self.headers.get("Origin")
+            if origin and origin.lower() not in {f"http://{h}" for h in mine}: return self.send(403, {"error": "cross-origin"})
         u = urllib.parse.urlsplit(self.path); path = urllib.parse.unquote(u.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
         if method == "GET" and path in ("/", "/index.html"):
@@ -664,10 +672,6 @@ class H(BaseHTTPRequestHandler):
             except (PermissionError, OSError, SystemExit): p = data = None
             if not data: return self.send(404, {"error": "no image"})
             return self.send(200, data, "image/jpeg" if not p.lower().endswith(".png") else "image/png", {"Cache-Control": "max-age=86400"})
-        # same-origin guard for writes
-        if method != "GET":
-            origin = self.headers.get("Origin")
-            if origin and not re.match(r"https?://(localhost|127\.0\.0\.1)(:\d+)?$", origin): return self.send(403, {"error": "cross-origin"})
         for meth, pat, fn in ROUTES:
             mm = re.fullmatch(pat, path)
             if meth == method and mm:
