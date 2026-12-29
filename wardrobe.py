@@ -375,6 +375,7 @@ ISSUE_KINDS = {   # kind: (severity, heading, explanation)
     "unknown-maker":  ("warning", "Items with an unknown maker", "The maker record was deleted or mistyped."),
     "missing-parent": ("problem", "Broken links", "A variant's base outfit, or a part's parent item, no longer exists."),
     "group-candidate":("info",    "Pieces that could be a group slot", "This slot names one piece of an interchangeable group. Use the group (any of them will do), or keep this specific piece."),
+    "orphan-wear":    ("warning", "Wears whose outfit was deleted", "A logged wear no longer points at an outfit (or at an event that still exists). Attach it to an outfit, or delete it."),
     "review":         ("info",    "Records still flagged for review", "Machine-seeded guesses waiting for your confirmation."),
 }
 
@@ -445,6 +446,16 @@ def find_issues(c):
         if d and (d not in items or gone(d) or items[d]["group_id"] != gid):
             add("group-default-gone", group_id=gid, item_id=d if d in items else None,
                 text=f"{gid} {g['name']}: default {d} {items.get(d, {}).get('name', '(deleted)')} is " + (why(d) if d in items and gone(d) else "no longer in the group"))
+    evs = {r[0]: r[1] for r in c.execute("SELECT id, name FROM events")}
+    for w in c.execute("SELECT id, outfit_id, event_id, date, items, worked, failed FROM wears").fetchall():
+        lost_o = not w["outfit_id"] or w["outfit_id"] not in outfits
+        lost_e = w["event_id"] and w["event_id"] not in evs
+        if lost_o or lost_e:
+            where = (f"{w['event_id']} {evs.get(w['event_id'], '(deleted event)')}" if w["event_id"] else "no event")
+            why_ = "its outfit was deleted" if lost_o else "its event was deleted"
+            add("orphan-wear", wear_id=w["id"], event_id=w["event_id"] if not lost_e else None,
+                text=f"{w['date'] or '?'} · {where} — {why_}" + (f" · pieces: {w['items']}" if w["items"] else "") +
+                     (f" · worked: {w['worked']}" if w["worked"] else "") + (f" · failed: {w['failed']}" if w["failed"] else ""))
     for x in out:
         if x.get("slot_id"): x["affects"] = [v for v in inherit_from.get(x["slot_id"], []) if v != x["outfit_id"]]
     n_rev_i = sum(1 for it in items.values() if it["needs_review"] and it["status"] not in GONE_STATUS)

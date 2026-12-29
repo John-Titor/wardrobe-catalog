@@ -1074,7 +1074,8 @@ async function viewIssues() {
   const runFix = async (x, f) => {
     if (f.nav) { if (f.filter) Object.assign(IF, f.filter); location.hash = f.nav.slice(1); return; }
     let body = f.body;
-    if (f.pick) { const t = await pickTarget(["item"], `${f.label.replace("…", "")} — ${x.outfit_name || ""} ${f.slot || ""}`, f.slot, { groups: f.path.startsWith("/api/slots/") }); if (!t) return; body = { [f.field]: t }; }
+    if (f.pick) { const t = await pickTarget([f.pick], `${f.label.replace("…", "")} — ${x.outfit_name || ""} ${f.slot || ""}`, f.slot, { groups: f.path.startsWith("/api/slots/") }); if (!t) return; body = { [f.field]: t }; }
+    if (f.method === "DELETE" && f.path.startsWith("/api/wears/") && !confirm(f.label + "?" + (body?.with_worn ? "\n\nThe pieces' 'worn' history entries from this wear go too." : ""))) return;
     await api(f.method, f.path, body); toast("fixed: " + f.label.replace("…", "")); renderList(); await loadMeta(); nav();
   };
   renderList = async () => {

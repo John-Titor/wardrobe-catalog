@@ -344,7 +344,16 @@ def wear_create(c, q, b):
             if it.startswith("W"): (added if W.log_worn(c, it, d, b.get("event_id"), oid) else skipped).append(it)
     return {"ok": 1, "logged": added, "already": skipped}
 def wear_patch(c, q, b, wid): update(c, "wears", int(wid), b); return {"ok": 1}
-def wear_delete(c, q, b, wid): c.execute("DELETE FROM wears WHERE id=?", (wid,)); return {"ok": 1}
+def wear_delete(c, q, b, wid):
+    """Delete a wear. With {"with_worn": true}, also remove the 'worn' history entries it created (same pieces, date and event)."""
+    w = one(c, "SELECT * FROM wears WHERE id=?", (int(wid),))
+    if not w: raise HTTPError(404, "no such wear")
+    n = 0
+    if b.get("with_worn"):
+        for it in [x for x in (w["items"] or "").split(",") if x.startswith("W")]:
+            n += c.execute("DELETE FROM item_events WHERE item_id=? AND kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')",
+                           (it, w["date"], w["event_id"])).rowcount
+    c.execute("DELETE FROM wears WHERE id=?", (int(wid),)); return {"ok": 1, "worn_removed": n}
 
 def events_list(c, q, b):
     out = rows(c, """SELECT e.*, (SELECT count(*) FROM wears w WHERE w.event_id=e.id) n_wears FROM events e
@@ -367,6 +376,7 @@ def events_create(c, q, b):
 def event_patch(c, q, b, eid): update(c, "events", eid, b); return event_get(c, q, {}, eid)
 def event_delete(c, q, b, eid):
     c.execute("UPDATE wears SET event_id=NULL WHERE event_id=?", (eid,)); c.execute("UPDATE events SET parent_id=NULL WHERE parent_id=?", (eid,))
+    c.execute("UPDATE item_events SET event_id=NULL WHERE event_id=?", (eid,))
     c.execute("DELETE FROM photo_links WHERE target_id=?", (eid,)); c.execute("DELETE FROM events WHERE id=?", (eid,)); return {"deleted": eid}
 
 DATE_PREFIX = re.compile(r"^(\d{4})(\d{2})(\d{2})?\s*(?:-\s*)?(.*)$")
@@ -450,6 +460,12 @@ def issues(c, q, b):
             f.append({"label": f"{i} no longer needs it", "method": "DELETE", "path": f"/api/items/{i}/requires/{x['required']}"} if c.execute(
                 "SELECT 1 FROM item_requires WHERE item_id=? AND requires=?", (i, x["required"])).fetchone() else {"label": "Open the requiring piece", "nav": f"#items:{i}"})
             f.append({"label": "Retire this outfit", "method": "PATCH", "path": f"/api/outfits/{o}", "body": {"status": "retired"}})
+        elif k == "orphan-wear":
+            wid = x["wear_id"]
+            f.append({"label": "Attach to outfit…", "pick": "outfit", "method": "PATCH", "path": f"/api/wears/{wid}", "field": "outfit_id"})
+            f.append({"label": "Delete this wear", "method": "DELETE", "path": f"/api/wears/{wid}"})
+            if c.execute("SELECT items FROM wears WHERE id=?", (wid,)).fetchone()[0]:
+                f.append({"label": "Delete it and its 'worn' entries", "method": "DELETE", "path": f"/api/wears/{wid}", "body": {"with_worn": True}})
         elif k == "gone-backup":
             f.append({"label": "Remove this backup", "method": "PATCH", "path": f"/api/slots/{sid}", "body": {"alternates": minus(r.get("alternates"), i)}})
         elif k == "gone-part":
