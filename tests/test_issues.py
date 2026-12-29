@@ -24,6 +24,22 @@ class IssueTest(CatalogTest):
         W.log_event(self.c, self.pads2, "sold")
         self.assertEqual(len(self.issues("gone-required")), 1)
 
+    def test_nested_requirements_are_followed(self):
+        # suit → forms → pads, and suit → any of a group whose pick needs its own strap; each piece listed once
+        strap, = self.items("strap")
+        g = S.groups_create(self.c, {}, {"name": "pads", "members": [self.pads2], "default_item": self.pads2})["id"]
+        S.item_require(self.c, {}, {"ref": self.forms}, self.suit)
+        S.item_require(self.c, {}, {"ref": self.pads}, self.forms)
+        S.item_require(self.c, {}, {"ref": g}, self.suit)
+        S.item_require(self.c, {}, {"ref": strap}, self.pads2)
+        S.item_require(self.c, {}, {"ref": self.pads}, self.pads2)       # pads needed twice: listed once
+        refs = [q["ref"] for q in W.expand_requires(self.c, self.suit)]
+        self.assertEqual(sorted(refs), sorted([self.forms, self.pads, g, strap]))          # every level, each piece once
+        self.assertEqual({q["ref"] for q in S.outfit_get(self.c, {}, {}, self.o)["slots"][0]["requires"]}, {self.forms, self.pads, g, strap})
+        self.assertEqual(set(W.wear_items(self.c, self.o).split(",")), {self.suit, self.forms, self.pads, g, strap})
+        W.log_event(self.c, strap, "lost")
+        self.assertEqual(len(self.issues("gone-required")), 1)
+
     def test_requirement_loops_refused(self):
         S.item_require(self.c, {}, {"ref": self.forms}, self.suit)
         with self.assertRaises(S.HTTPError): S.item_require(self.c, {}, {"ref": self.suit}, self.forms)

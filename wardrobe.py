@@ -339,15 +339,17 @@ def requires_of(c, iid):
 
 def expand_requires(c, iid, _seen=None):
     """Everything wearing `iid` brings along, transitively: [{ref, via, piece}] where ref is W…/G…, via = the piece that
-       requires it, piece = the item that would actually be packed (ref itself, or the group's pick; None = none left)."""
-    _seen = set(_seen or ()) | {iid}; out = []
+       requires it, piece = the item that would actually be packed (ref itself, or the group's pick; None = none left).
+       Each piece appears once, even if several pieces require it; loops are cut."""
+    seen = _seen if _seen is not None else {iid}; out = []
     for r in requires_of(c, iid):
         ref = r["requires"]
-        if ref in _seen: continue
-        _seen.add(ref)
+        if ref in seen: continue
+        seen.add(ref)
         piece = group_pick(c, ref) if ref.startswith("G") else ref
         out.append({"ref": ref, "via": iid, "note": r["note"], "piece": piece})
-        if piece and piece not in _seen: out += expand_requires(c, piece, _seen)
+        if piece and (piece == ref or piece not in seen):       # follow the piece's own requirements too
+            seen.add(piece); out += expand_requires(c, piece, seen)
     return out
 
 def slot_piece(c, s):
