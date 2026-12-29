@@ -769,7 +769,10 @@ function slotsSection(rec, draw) {
         : s.group_id ? h("div", {}, groupLine(s))
         : h("input", { placeholder: "gap — what's wanted", value: s.want || "", onchange: e => upd(s.id, { want: e.target.value }) }),
       s.origin === "override" ? h("div", { class: "small muted", style: "margin-top:3px" }, "↳ in this variant, replaces ",
-        s.replaces?.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.replaces.item_id; } }, s.replaces.item_id + " " + s.replaces.item_name) : "gap", s.item_id === s.replaces?.item_id ? " (customised)" : "") : null,
+        s.replaces?.item_id ? h("a", { class: "lk", onclick: () => { location.hash = "items:" + s.replaces.item_id; } }, s.replaces.item_id + " " + s.replaces.item_name)
+          : s.replaces?.group_id ? ["any of ", h("a", { class: "lk", onclick: () => { location.hash = "makers"; } }, s.replaces.group?.name || s.replaces.group_id)]
+          : "gap — " + (s.replaces?.want || "?"),
+        (s.item_id || s.group_id) && (s.item_id || s.group_id) === (s.replaces?.item_id || s.replaces?.group_id) ? " (customised)" : "") : null,
       backupsRow(s, upd), partsRow(s, upd), bringsRow(s),
       h("input", { placeholder: "notes", value: s.notes || "", onchange: e => upd(s.id, { notes: e.target.value }), class: "small", style: "margin-top:4px" })),
     h("label", { class: "small muted", title: "required" }, h("input", { type: "checkbox", checked: !!s.required, onchange: e => upd(s.id, { required: e.target.checked ? 1 : 0 }) }), " req"),
