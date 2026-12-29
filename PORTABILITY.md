@@ -29,15 +29,15 @@ that macOS (or Linux) also uses.
 
 | # | Area | macOS today | Where in code | Linux replacement (candidates) | Effort | Cross-impact |
 |---|------|-------------|---------------|--------------------------------|--------|--------------|
-| 1 | **Photo library index** (albums, folder tree, keywords, favourites, dates, trashed state) | Reads a *copy* of Apple Photos' private Core Data database (`Photos.sqlite`: `ZASSET`, `ZGENERICALBUM`, `ZKEYWORD`, `Z_nnASSETS` join tables whose names vary by Photos version) | `wardrobe.py`: `cmd_photos_sync`, `photos_lib` | **Folder backend**: directory tree = albums, file metadata = keywords/rating/date. Optional backends for photo managers with their own DB: digiKam, Shotwell, darktable (all SQLite), or Immich / PhotoPrism (HTTP API). | L | **Yes** — needs the PhotoSource seam (§3.1) and schema v6 (§4) |
+| 1 | **Photo library index** (albums, folder tree, keywords, favourites, dates, trashed state) | Reads a *copy* of Apple Photos' private Core Data database (`Photos.sqlite`: `ZASSET`, `ZGENERICALBUM`, `ZKEYWORD`, `Z_nnASSETS` join tables whose names vary by Photos version) | `wardrobe.py`: `cmd_photos_sync`, `photos_lib` | **Folder backend**: directory tree = albums, file metadata = keywords/rating/date. Optional backends for photo managers with their own DB: digiKam, Shotwell, darktable (all SQLite), or Immich / PhotoPrism (HTTP API). | L | **Yes** — needs the PhotoSource seam (§3.1) and a schema change (§4) |
 | 2 | **Photo files & thumbnails** | Originals at `originals/<x>/<UUID>.<ext>`; thumbnails reused from Photos' own JPEG derivatives (`resources/derivatives/<x>/<UUID>_1_105_c.jpeg`) | `wardrobe.py`: `thumb_path`; `serve.py`: `image_path` | Generate and cache thumbnails ourselves (Pillow) in `database/cache/thumbs`; originals are plain files under the library root | M | Yes — thumbnail generation moves behind the ImageSource seam; macOS keeps reusing derivatives |
-| 3 | **Asset identity** | Apple asset UUID (`ZUUID`) is the primary key of `photos` and what `photo_links` point at | schema `photos.uuid`, `photo_links.uuid`, the `/thumb/<uuid>` and `/photo/<uuid>` routes | Stable id per backend: content hash (survives moves/renames) or the photo manager's own id | M | **Yes** — schema v6 adds `photos.source` + keeps ids opaque strings (§4) |
+| 3 | **Asset identity** | Apple asset UUID (`ZUUID`) is the primary key of `photos` and what `photo_links` point at | schema `photos.uuid`, `photo_links.uuid`, the `/thumb/<uuid>` and `/photo/<uuid>` routes | Stable id per backend: content hash (survives moves/renames) or the photo manager's own id | M | **Yes** — a schema change adds `photos.source` + keeps ids opaque strings (§4) |
 | 4 | **Capture dates** | Core Data timestamps (seconds since 2001-01-01) | `APPLE_EPOCH` in `wardrobe.py` | EXIF `DateTimeOriginal` (Pillow / exiftool), else file mtime | S | No (inside the backend) |
 | 5 | **Keywords** | `ZKEYWORD` tables | photos-sync | XMP `dc:subject` / IPTC Keywords (exiftool, or `pyexiv2`), or the photo manager's tags | S–M | No |
 | 6 | **Favourites** | `ZASSET.ZFAVORITE` | photos-sync | XMP/EXIF rating ≥ N (configurable), or the manager's "pick"/favourite flag | S | No |
 | 7 | **Photo vs video** | `ZASSET.ZKIND` | photos-sync | MIME type / extension | S | No |
 | 8 | **HEIC → JPEG conversion** | `/usr/bin/sips` (built in) | `serve.py`: `image_path` | `pillow-heif` (Python), `heif-convert` (libheif), or ImageMagick / libvips | S | Yes — goes behind the ImageConverter seam; macOS can keep `sips` or switch to Pillow if both work |
-| 9 | **Library location** | `~/Pictures/Photos Library.photoslibrary`, or `WARDROBE_PHOTOS_LIB`; also a `~/mnt/Pictures/…` candidate that only exists inside Claude's device-bridge VM | `photos_lib()` | `settings.json` → `photos.backend` + `photos.root`; sensible default (`$XDG_PICTURES_DIR` or `~/Pictures`) | S | Yes — the VM-only candidate should become a setting on both platforms |
+| 9 | **Library location** | `~/Pictures/Photos Library.photoslibrary`, `settings.json` `photos.library`, or `WARDROBE_PHOTOS_LIB` (exclusive when set) | `photos_lib()` | `settings.json` → `photos.backend` + `photos.root`; sensible default (`$XDG_PICTURES_DIR` or `~/Pictures`) | S | Done: the VM-only path is gone; `photos.library` is the setting |
 | 10 | **Library access permission** | Full Disk Access / Photos privacy (TCC) for whatever runs the server; startup warning tells the user | `serve.py` startup | Plain POSIX permissions; if the user runs a sandboxed photo app (Flatpak), its library may be inside `~/.var/app/…` | S | No (message text per platform) |
 | 11 | **New-photo arrival** | iCloud Photos syncs into the library; user clicks ⟳ Sync from Photos | UI + photos-sync | User's own sync (Syncthing, Nextcloud, camera import); same ⟳ button rescans; optionally inotify later | S | No |
 | 12 | **Server sandbox** | `sandbox-exec -f wardrobe.sb` (deprecated but shipped): writes only to the data folder + user temp, network localhost only | `wardrobe.sb`, `Wardrobe.command`, `test-sandbox.sh`, `serve.py` startup probe | **bubblewrap** (`bwrap --ro-bind / / --bind $DATA $DATA --unshare-net`… — but unshare-net also blocks localhost from the browser, so use a separate net policy), **systemd-run --user** with `ProtectSystem=strict`, `ProtectHome=read-only`, `ReadWritePaths=$DATA`, `IPAddressDeny=any` + `IPAddressAllow=localhost` (IP filtering needs cgroup-BPF support, which `--user` managers may not have — verify per distro), or **Landlock** applied in-process (Linux ≥ 5.13; restricts writes; network rules need ≥ 6.7) | M | Yes — the startup probe and "sandbox: on" message are shared; each platform supplies its own launcher/profile and test script |
@@ -83,15 +83,15 @@ Create a small `platforms/` package (names indicative):
    and temp path to the sandbox, run `serve.py`. The startup probe in `serve.py` (try a write outside the data folder)
    stays shared and platform-neutral. Each platform keeps its own `test-sandbox.*` with the same 10 checks.
 5. **Settings keys** (all optional): `photos.backend` (`apple-photos` | `folder` | `digikam` …), `photos.root`,
-   `photos.favourite_min_rating`, `images.converter`. Remove the device-bridge `~/mnt/Pictures` guess from code (make it a
-   setting / env var for that environment).
-6. Tests: a tiny synthetic library fixture per backend; CLI tests for sync → link → thumbnail. Run the macOS-specific
+   `photos.favourite_min_rating`, `images.converter`. (`photos.library` already exists.)
+6. Tests: `tests/` (stdlib unittest) already covers the core on both platforms; add a tiny synthetic library fixture per
+   backend and CLI tests for sync → link → thumbnail. Run the macOS-specific
    tests only on macOS.
 
 **Exit criterion:** macOS behaviour identical (same `photos` rows, same thumbnails, same sandbox result), verified by
 syncing into a scratch database and diffing.
 
-### Phase 2 — schema v6 (shared data model)
+### Phase 2 — schema change (shared data model; the next free version — v9 at the time of writing, since v6–v8 went to groups, requirements and wear links)
 - Add `photos.source` (e.g. `apple-photos`, `folder:/path`, `digikam`) and keep `photos.uuid` as an **opaque id string**
   defined by the source; `photo_links.uuid` keeps pointing at it. Existing rows migrate as `source='apple-photos'`.
 - Rename the routes' parameter conceptually from "uuid" to "photo id" (URLs can stay `/thumb/<id>`; ids must be URL-safe —
@@ -126,7 +126,7 @@ syncing into a scratch database and diffing.
 - **Mixed sources** (same catalog used on both platforms): photo links made on one platform point at ids the other can't
   resolve. Options if ever needed: content-hash ids on both sides (Apple backend would hash originals — slow first sync),
   or a mapping table `photo_aliases(source, id, content_hash)`. Not planned unless asked.
-- **Dumps / backups** are already platform-neutral text SQL; restoring on Linux works once schema v6 exists, but Apple
+- **Dumps / backups** are already platform-neutral text SQL; restoring on Linux works once the photo-source schema change exists, but Apple
   photo ids in old dumps will simply show as "no preview" there.
 - **Line endings / encodings:** all files UTF-8, LF. Album paths keep the `∕` (U+2215) escape for `/` inside names on
   every backend.
@@ -150,6 +150,10 @@ on Linux, matters for macOS; **[both]** = shared change.
 
 | Date | Tag | Change / finding | Impact on the other platform | Follow-up |
 |------|-----|------------------|------------------------------|-----------|
+| 2026-12-29 | [both] | Test suite in `tests/` (stdlib unittest; scratch catalogs only). Passes on macOS (Python 3.9 and 3.15) and Linux (3.10). | Run it on both before committing; the Photos sync itself still has no test (needs a fixture library). | Phase 1 step 6 |
+| 2026-12-29 | [both] | Library code raises `DomainError`/`SchemaTooNew` instead of exiting; `photos_lib()` honours `photos.library` and an exclusive `WARDROBE_PHOTOS_LIB`; no Photos library = thumbnails/sync off with a warning, everything else works. | A Linux install without Photos already starts cleanly. | — |
+| 2026-12-29 | [both] | Server answers only its own `localhost:<port>` / `127.0.0.1:<port>` Host and Origin. | Applies as-is on Linux; a Linux sandbox still needs its own launcher. | Inventory #12 |
+| 2026-12-28 | [both] | Schema upgrades: copy before upgrading, one transaction per step, auto-init, too-new catalogs refused (schema v6–v8 since: groups, requirements, wear links). | Platform-neutral; the planned photo-source change will be the next free version. | Phase 2 |
 | 2026-12-28 | [mac→linux] | Server sandbox added (`wardrobe.sb`, `Wardrobe.command`, startup probe, `test-sandbox.sh`). Verified on macOS 2026-12-28: all 10 `test-sandbox.sh` checks pass. | Linux needs its own launcher + profile with the same contract (writes: data + temp; network: localhost) and the same 10 checks. The probe in `serve.py` is shared. | Inventory #12 |
 | 2026-12-28 | [mac→linux] | Personal defaults moved to `database/settings.json` (`photos.primary_album_prefixes`, `photos.default_open_folders`). | Settings mechanism is shared and already portable; new backend keys go in the same file. | Phase 1 step 5 |
 | 2026-12-27 | [mac→linux] | Every album membership indexed (`photo_albums`, schema v4); album paths use `∕` for `/` inside names. | Folder/digiKam backends must emit the same path form and fill `photo_albums`. | Phase 3 |

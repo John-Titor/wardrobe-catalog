@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Wardrobe catalog CLI — stdlib only (Pillow optional, for contact sheets).
-Run from anywhere: python3 ~/Documents/wardrobe/wardrobe.py <command> ...
+Run from anywhere: python3 app/wardrobe.py <command> ...   (data: ../database, or $WARDROBE_DATA)
 See STRATEGY.md for the model and workflows."""
 import argparse, glob, json, os, shutil, sqlite3, subprocess, sys, tempfile, datetime as dt
 

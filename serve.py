@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Local browser/editor for the wardrobe catalog.
-    python3 ~/Documents/wardrobe/serve.py        → http://localhost:47615
+    python3 app/serve.py        → http://localhost:47615 (next free port if taken)
 Stdlib only. Binds to 127.0.0.1. Photos.app is only ever read.
 Thumbnails come from the Photos library's own JPEG derivatives; HEIC-only
-photos are converted with macOS `sips` into .cache/thumbs on first view.
+photos are converted with macOS `sips` into database/cache/thumbs on first view.
 Terminal (or whatever runs this) may need Full Disk Access to read the Photos library."""
 import datetime as dt, json, os, re, shutil, subprocess, sys, types, urllib.parse, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
