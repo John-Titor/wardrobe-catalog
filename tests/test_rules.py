@@ -31,12 +31,25 @@ class RuleTest(CatalogTest):
         v2 = S.outfit_variant(self.c, {}, {"name": "v2"}, o)["id"]
         for v in (v1, v2): self.assertEqual(tuple(self.row("SELECT status, variant_of, tags, character FROM outfits WHERE id=?", v)), ("concept", o, "club", "K"))
 
-    def test_moving_group_clears_old_default(self):
+    def test_group_membership_rules_both_ways(self):
         g1 = S.groups_create(self.c, {}, {"name": "one", "members": [self.a], "default_item": self.a})["id"]
         g2 = S.groups_create(self.c, {}, {"name": "two"})["id"]
-        self.cli("group", "add", g2, self.a); self.reopen()
+        self.cli("group", "add", g2, self.a); self.reopen()                    # adding to a second group keeps the first
+        self.assertEqual({g["id"] for g in W.groups_of(self.c, self.a)}, {g1, g2})
+        self.assertEqual(self.row("SELECT default_item FROM item_groups WHERE id=?", g1)[0], self.a)
+        self.cli("group", "remove", g1, self.a); self.reopen()                 # leaving a group clears only that default
         self.assertIsNone(self.row("SELECT default_item FROM item_groups WHERE id=?", g1)[0])
+        self.assertEqual([g["id"] for g in W.groups_of(self.c, self.a)], [g2])
+        S.group_member_add(self.c, {}, {"item_id": self.a}, g1); S.group_member_remove(self.c, {}, {}, g2, self.a)
+        self.assertEqual([g["id"] for g in W.groups_of(self.c, self.a)], [g1])
+        self.cli("set", self.a, f"groups={g1},{g2}"); self.reopen()
+        self.assertEqual({g["id"] for g in W.groups_of(self.c, self.a)}, {g1, g2})
+        self.cli("group", "remove", self.a); self.reopen()                     # remove W… = from every group
+        self.assertEqual(W.groups_of(self.c, self.a), [])
         self.assertEqual(self.issues("group-default-gone"), [])
+
+    def test_api_rejects_single_group_field(self):
+        with self.assertRaises(S.HTTPError): S.item_patch(self.c, {}, {"group_id": "G001"}, self.a)
 
     def test_group_default_must_be_member(self):
         with self.assertRaises(W.DomainError): S.groups_create(self.c, {}, {"name": "x", "default_item": self.a})

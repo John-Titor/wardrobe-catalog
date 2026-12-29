@@ -75,8 +75,8 @@ The app finds its data at `../database` relative to wardrobe.py; override with `
 
 ## Rules live in one place
 Every change the CLI and the API both make goes through the **domain operations** in wardrobe.py (section "domain operations"):
-`log_event`, `create_outfit`, `create_variant`, `set_variant_of`, `set_part_of`, `set_group`, `set_group_default`,
-`update_slot` / `slot_values`, `delete_slot`, `delete_item`, `log_worn` / `release_worn`, `merge_items`. They validate (loops,
+`log_event`, `create_outfit`, `create_variant`, `set_variant_of`, `set_part_of`, `set_group_default`,
+`add_to_group`, `remove_from_group`, `set_groups`, `update_slot` / `slot_values`, `delete_slot`, `delete_item`, `log_worn` / `release_worn`, `merge_items`. They validate (loops,
 unknown ids, `attrs` must be a JSON object, slot fields whitelisted) and raise `DomainError`, which the API answers with 400 and
 the CLI prints. **Don't write a second copy of a rule in serve.py or a cmd_*** — add or extend a domain operation and call it from
 both. Library code never calls `sys.exit` (only `main()` does); a catalog newer than the code raises `SchemaTooNew`.
@@ -106,12 +106,16 @@ both. Library code never calls `sys.exit` (only `main()` does); a catalog newer 
   drops their removals. An override whose base piece is gone anyway is **`stale`**: not counted, shown struck out, reported by Issues.
 - **Item parts** (schema v3) — `items.part_of` + `part_role` (faceplate, attachment, wig, eyes, ears…): alternate faceplates/attachments of a kig mask, a helmet's ears, etc.
   A slot's `with_parts` lists which parts are fitted for that look; packing should include fitted parts.
-- **Interchangeable groups** (schema v6, G###) — `item_groups` (name, optional `default_item`) + `items.group_id` (one group per piece): pieces that
-  can stand in for each other, e.g. several black base-layer suits. An outfit slot can name `group_id` instead of `item_id` ("any of these"); the
-  piece used is `group_pick()` (the default if usable, else the first usable member). `pinned=1` on a slot = this specific piece on purpose, even
-  though it's in a group. A wear's `items` list may hold a group id (= one of that group, unspecified) or the specific piece; only real items get
-  'worn' history entries. Group members count as using an outfit (`outfit_uses()` use = "group"). For travel, a group slot's other members are
-  natural backups. CLI: `group new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list`; `outfit fill <row> G001`.
+- **Interchangeable groups** (schema v6, G###; several per piece since v9) — `item_groups` (name, optional `default_item`) +
+  `item_group_members(item_id, group_id)`: pieces that can stand in for each other, e.g. "black implant suits" and "black suits" —
+  one suit can be in both. (`items.group_id` held the single group in v6–v8 and is unused since.) An outfit slot can name `group_id`
+  instead of `item_id` ("any of these"); the piece used is `group_pick()` (that group's default if usable, else its first usable member).
+  `pinned=1` on a slot = this specific piece on purpose, even though it's in a group. A wear's `items` list may hold a group id
+  (= one of that group, unspecified) or the specific piece; only real items get 'worn' history entries. Group members count as
+  using an outfit (`outfit_uses()` use = "group"). For travel, a group slot's other members are natural backups. Membership goes
+  through `add_to_group` / `remove_from_group` / `set_groups` (leaving a group clears that group's default only). CLI:
+  `group new NAME [W…] | add G W… | remove G W… | remove W… (all groups) | default G W|- | rename G NAME | list`;
+  `set W001 groups=G001,G003`; `outfit fill <row> G001`. API: `POST /api/groups/<G>/members {item_id}`, `DELETE /api/groups/<G>/members/<W>`.
 - **Requirements** (schema v7) — `item_requires(item_id, requires, note)`: hard dependencies. `requires` is a W… (that piece) or a G… (any piece
   of that group; its `group_pick()` is what gets packed). Wearing a piece always brings what it requires, transitively (`expand_requires()`;
   loops are refused by `requires_cycle()`). Use this — not parts — for padding/breast forms/hip pads that several suits need: a part belongs to one

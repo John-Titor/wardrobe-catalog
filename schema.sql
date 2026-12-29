@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS items (
   needs_review INTEGER DEFAULT 0, -- 1 = machine-seeded guess, confirm with user
   part_of TEXT REFERENCES items(id),   -- v3: this item is a part/attachment/alternate faceplate of another item
   part_role TEXT,                      -- v3: attachment|faceplate|wig|eyes|ears|...
-  group_id TEXT REFERENCES item_groups(id), -- v6: interchangeable with the other pieces in this group
+  group_id TEXT REFERENCES item_groups(id), -- v6–v8 only; unused since v9 (see item_group_members)
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS item_groups (     -- v6: interchangeable pieces (e.g.
   notes TEXT,
   created_at TEXT DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS item_group_members (  -- v9: a piece can be in several interchangeable groups
+  item_id TEXT NOT NULL REFERENCES items(id),
+  group_id TEXT NOT NULL REFERENCES item_groups(id),
+  PRIMARY KEY (item_id, group_id)
+);
+CREATE INDEX IF NOT EXISTS ix_group_members_group ON item_group_members(group_id);
 
 CREATE TABLE IF NOT EXISTS item_requires (   -- v7: hard dependencies (a suit's breast forms / hip pads…)
   item_id TEXT NOT NULL REFERENCES items(id),

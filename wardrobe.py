@@ -161,7 +161,11 @@ ITEM_REQUIRES_TABLE = """CREATE TABLE IF NOT EXISTS item_requires (
   requires TEXT NOT NULL,         -- W… (that piece) or G… (any piece of that group)
   note TEXT,
   PRIMARY KEY (item_id, requires))"""
-SCHEMA_VERSION = 8
+ITEM_GROUP_MEMBERS_TABLE = """CREATE TABLE IF NOT EXISTS item_group_members (
+  item_id TEXT NOT NULL REFERENCES items(id),
+  group_id TEXT NOT NULL REFERENCES item_groups(id),
+  PRIMARY KEY (item_id, group_id))"""
+SCHEMA_VERSION = 9
 
 def _migration_steps(c):
     """(version, needed?, statements). Each step is detected by what it adds, applied in one transaction, and stamps its version.
@@ -205,6 +209,12 @@ def _migration_steps(c):
             """UPDATE item_events SET wear_id = (SELECT w.id FROM wears w WHERE w.outfit_id = item_events.detail
                  AND coalesce(w.date,'') = coalesce(item_events.date,'') AND coalesce(w.event_id,'') = coalesce(item_events.event_id,'')
                  AND ','||coalesce(w.items,'')||',' LIKE '%,'||item_events.item_id||',%' ORDER BY w.id LIMIT 1) WHERE kind='worn'"""]),
+        # v9: a piece can be in several interchangeable groups. Membership moves to item_group_members; items.group_id
+        # is no longer used (kept, emptied — columns are never dropped)
+        (9, lambda: not has("item_group_members"), [
+            ITEM_GROUP_MEMBERS_TABLE, "CREATE INDEX IF NOT EXISTS ix_group_members_group ON item_group_members(group_id)",
+            "INSERT OR IGNORE INTO item_group_members(item_id, group_id) SELECT id, group_id FROM items WHERE group_id IS NOT NULL",
+            "UPDATE items SET group_id=NULL WHERE group_id IS NOT NULL"]),
     ]
 
 def pre_upgrade_copy(c, v):
@@ -306,11 +316,20 @@ def delete_slot(c, sid):
 GONE_STATUS = ("sold", "gifted", "retired", "lost"); GONE_COND = ("retired", "passed on")
 def item_gone(r): return r["status"] in GONE_STATUS or (r["condition"] or "") in GONE_COND
 
+def member_ids(c, gid):
+    return [r[0] for r in c.execute("SELECT item_id FROM item_group_members WHERE group_id=? ORDER BY CAST(substr(item_id,2) AS INT)", (gid,))]
+
+def groups_of(c, iid):
+    """The groups a piece is in: [{id, name, default_item}] by name."""
+    return [dict(r) for r in c.execute("""SELECT g.id, g.name, g.default_item FROM item_group_members m JOIN item_groups g ON g.id=m.group_id
+                                          WHERE m.item_id=? ORDER BY g.name COLLATE NOCASE""", (iid,))]
+
 def group_members(c, gid):
     """Members of a group, usable ones first (default, then fine, then damaged/lent), each with `available`."""
     g = c.execute("SELECT default_item FROM item_groups WHERE id=?", (gid,)).fetchone()
     dflt = g[0] if g else None
-    ms = [dict(r) for r in c.execute("SELECT id,name,status,condition,category FROM items WHERE group_id=? ORDER BY CAST(substr(id,2) AS INT)", (gid,))]
+    ms = [dict(r) for r in c.execute("""SELECT i.id,i.name,i.status,i.condition,i.category FROM item_group_members m JOIN items i ON i.id=m.item_id
+                                        WHERE m.group_id=? ORDER BY CAST(substr(i.id,2) AS INT)""", (gid,))]
     for m in ms:
         m["available"] = not item_gone(m); m["default"] = m["id"] == dflt
         m["ready"] = m["available"] and m["status"] in ("owned", None) and m["condition"] != "damaged"
@@ -358,7 +377,7 @@ def slot_piece(c, s):
 
 def requires_cycle(c, iid, ref):
     """Would `iid requires ref` create a loop (ref — or a member of group ref — already needs iid)?"""
-    starts = [ref] if ref.startswith("W") else [r[0] for r in c.execute("SELECT id FROM items WHERE group_id=?", (ref,))]
+    starts = [ref] if ref.startswith("W") else member_ids(c, ref)
     if iid in starts: return True
     todo, seen = list(starts), set()
     while todo:
@@ -368,8 +387,9 @@ def requires_cycle(c, iid, ref):
         for (t,) in c.execute("SELECT requires FROM item_requires WHERE item_id=?", (x,)).fetchall():
             if t == iid: return True
             if t.startswith("G"):
-                if c.execute("SELECT 1 FROM items WHERE id=? AND group_id=?", (iid, t)).fetchone(): return True
-                todo += [r[0] for r in c.execute("SELECT id FROM items WHERE group_id=?", (t,))]
+                ms = member_ids(c, t)
+                if iid in ms: return True
+                todo += ms
             else: todo.append(t)
     return False
 
@@ -383,13 +403,13 @@ def outfit_uses(c):
                                                      "inherited": s["origin"] == "inherited"})
             add(s["item_id"], "primary")
             if s.get("group_id"):
-                for (m,) in c.execute("SELECT id FROM items WHERE group_id=?", (s["group_id"],)).fetchall(): add(m, "group")
+                for m in member_ids(c, s["group_id"]): add(m, "group")
             for x in (s["alternates"] or "").split(","): add(x.strip(), "backup")
             for x in (s["with_parts"] or "").split(","): add(x.strip(), "part")
             p = slot_piece(c, s)
             for q in expand_requires(c, p) if p else []:
                 if q["ref"].startswith("G"):
-                    for (m,) in c.execute("SELECT id FROM items WHERE group_id=?", (q["ref"],)).fetchall(): add(m, "required")
+                    for m in member_ids(c, q["ref"]): add(m, "required")
                 else: add(q["ref"], "required")
     return uses
 
@@ -450,7 +470,10 @@ ISSUE_KINDS = {   # kind: (severity, heading, explanation)
 def find_issues(c):
     """Everything worth fixing, variant-aware. A problem on an inherited piece is reported once, on the outfit that owns
        the row, with `affects` listing the variants that inherit it."""
-    items = {r["id"]: dict(r) for r in c.execute("SELECT id,name,status,condition,part_of,maker_id,needs_review,group_id FROM items")}
+    items = {r["id"]: dict(r) for r in c.execute("SELECT id,name,status,condition,part_of,maker_id,needs_review FROM items")}
+    member_of = {}; members = {}
+    for iid_, gid_ in c.execute("SELECT item_id, group_id FROM item_group_members"):
+        member_of.setdefault(iid_, []).append(gid_); members.setdefault(gid_, []).append(iid_)
     groups = {r["id"]: dict(r) for r in c.execute("SELECT id,name,default_item FROM item_groups")}
     gone = lambda i: i in items and (items[i]["status"] in GONE_STATUS or (items[i]["condition"] or "") in GONE_COND)
     why = lambda i: items[i]["condition"] if (items[i]["condition"] or "") in GONE_COND else items[i]["status"]
@@ -482,11 +505,12 @@ def find_issues(c):
             gid = s.get("group_id")
             if gid and not i:
                 gname = groups.get(gid, {}).get("name", "(deleted group)")
-                if gid not in groups or not any(not gone(m) for m, it in items.items() if it["group_id"] == gid):
+                if gid not in groups or not any(not gone(m) for m in members.get(gid, [])):
                     add("group-empty", group_id=gid, text=f"{s['slot']}: no piece left in group {gid} {gname}", **base)
-            if i and items.get(i, {}).get("group_id") in groups and not s.get("pinned") and active(oid) and not gone(i):
-                g = groups[items[i]["group_id"]]
-                add("group-candidate", item_id=i, group_id=g["id"], text=f"{s['slot']}: {i} {items[i]['name']} is in group {g['id']} {g['name']}", **base)
+            gs = sorted((groups[g] for g in member_of.get(i, []) if g in groups), key=lambda g: g["name"].lower()) if i else []
+            if gs and not s.get("pinned") and active(oid) and not gone(i):
+                add("group-candidate", item_id=i, group_id=gs[0]["id"], group_ids=[g["id"] for g in gs],
+                    text=f"{s['slot']}: {i} {items[i]['name']} is in " + ", ".join(f"{g['id']} {g['name']}" for g in gs), **base)
             p = i or (group_pick(c, gid) if gid else None)
             for q in expand_requires(c, p) if p and active(oid) else []:
                 ref = q["ref"]
@@ -511,7 +535,7 @@ def find_issues(c):
         if it["maker_id"] and not c.execute("SELECT 1 FROM makers WHERE id=?", (it["maker_id"],)).fetchone(): add("unknown-maker", item_id=iid, text=f"{it['name']}: maker '{it['maker_id']}'")
     for gid, g in groups.items():
         d = g["default_item"]
-        if d and (d not in items or gone(d) or items[d]["group_id"] != gid):
+        if d and (d not in items or gone(d) or gid not in member_of.get(d, [])):
             add("group-default-gone", group_id=gid, item_id=d if d in items else None,
                 text=f"{gid} {g['name']}: default {d} {items.get(d, {}).get('name', '(deleted)')} is " + (why(d) if d in items and gone(d) else "no longer in the group"))
     for oid, o in outfits.items():
@@ -609,7 +633,8 @@ def apply_fields(c, table, rid, pairs):
             attrs[k[6:]] = v
         elif table == "outfits" and k == "variant_of": set_variant_of(c, rid, v)
         elif table == "items" and k == "part_of": set_part_of(c, rid, v)
-        elif table == "items" and k == "group_id": set_group(c, rid, v)
+        elif table == "items" and k in ("group_id", "groups"):
+            set_groups(c, rid, [g.strip().upper() for g in (v or "").split(",") if g.strip()])   # groups=G001,G003 (empty = none)
         elif table == "item_groups" and k == "default_item": set_group_default(c, rid, v)
         elif k == "attrs": sets[k] = check_attrs(v)
         elif k in valid and k not in ("id", "created_at"):
@@ -684,14 +709,29 @@ def set_part_of(c, iid, parent):
         if not _exists(c, "items", parent): raise DomainError("no such item " + parent)
     c.execute("UPDATE items SET part_of=? WHERE id=?", (parent or None, iid))
 
-def set_group(c, iid, gid):
-    """Put a piece in a group (or none). Leaving a group clears it as that group's default."""
-    if gid and not _exists(c, "item_groups", gid): raise DomainError("no such group " + gid)
-    c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=? AND id IS NOT ?", (iid, gid or None))
-    c.execute("UPDATE items SET group_id=? WHERE id=?", (gid or None, iid))
+def add_to_group(c, iid, gid):
+    """Add a piece to a group (it keeps its other groups)."""
+    if not _exists(c, "items", iid): raise DomainError("no such item " + str(iid))
+    if not _exists(c, "item_groups", gid): raise DomainError("no such group " + str(gid))
+    c.execute("INSERT OR IGNORE INTO item_group_members(item_id, group_id) VALUES(?,?)", (iid, gid))
+
+def remove_from_group(c, iid, gid=None):
+    """Take a piece out of one group (or all of them with gid=None); it stops being those groups' default."""
+    if gid:
+        c.execute("DELETE FROM item_group_members WHERE item_id=? AND group_id=?", (iid, gid))
+        c.execute("UPDATE item_groups SET default_item=NULL WHERE id=? AND default_item=?", (gid, iid))
+    else:
+        c.execute("DELETE FROM item_group_members WHERE item_id=?", (iid,))
+        c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
+
+def set_groups(c, iid, gids):
+    """Make a piece's groups exactly `gids`."""
+    want = set(gids or ()); have = {g["id"] for g in groups_of(c, iid)}
+    for g in have - want: remove_from_group(c, iid, g)
+    for g in sorted(want - have): add_to_group(c, iid, g)
 
 def set_group_default(c, gid, iid):
-    if iid and (c.execute("SELECT group_id FROM items WHERE id=?", (iid,)).fetchone() or [None])[0] != gid: raise DomainError(f"{iid} isn't in {gid}")
+    if iid and not c.execute("SELECT 1 FROM item_group_members WHERE item_id=? AND group_id=?", (iid, gid)).fetchone(): raise DomainError(f"{iid} isn't in {gid}")
     c.execute("UPDATE item_groups SET default_item=? WHERE id=?", (iid or None, gid))
 
 SLOT_FIELDS = ("slot", "item_id", "group_id", "want", "required", "alternates", "notes", "with_parts", "pinned", "base_slot_id")
@@ -728,6 +768,7 @@ def delete_item(c, iid):
     c.execute("UPDATE items SET part_of=NULL WHERE part_of=?", (iid,))
     c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
     c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (iid, iid))
+    c.execute("DELETE FROM item_group_members WHERE item_id=?", (iid,))
     for col in ("alternates", "with_parts"):
         for sid, v in c.execute(f"SELECT id, {col} FROM outfit_slots WHERE ','||coalesce({col},'')||',' LIKE ?", (f"%,{iid},%",)).fetchall():
             c.execute(f"UPDATE outfit_slots SET {col}=? WHERE id=?", (",".join(x for x in v.split(",") if x and x != iid) or None, sid))
@@ -764,7 +805,8 @@ def cmd_show(a):
         d["parts"] = [f"{x[0]} {x[1]} ({x[2] or 'part'})" for x in c.execute("SELECT id,name,part_role FROM items WHERE part_of=?", (a.id,))]
         nm0 = lambda r: (c.execute("SELECT name FROM item_groups WHERE id=?", (r,)) if r.startswith("G") else c.execute("SELECT name FROM items WHERE id=?", (r,))).fetchone()
         d["requires"] = [f"{q['ref']} {(nm0(q['ref']) or [''])[0]}" + (f" (via {q['via']})" if q["via"] != a.id else "") + ("" if q["piece"] else " — NONE LEFT") for q in expand_requires(c, a.id)]
-        d["required_by"] = [f"{x[0]} {x[1]}" for x in c.execute("SELECT i.id, i.name FROM item_requires r JOIN items i ON i.id=r.item_id WHERE r.requires=? OR r.requires=(SELECT group_id FROM items WHERE id=?)", (a.id, a.id))]
+        d["required_by"] = [f"{x[0]} {x[1]}" for x in c.execute("SELECT i.id, i.name FROM item_requires r JOIN items i ON i.id=r.item_id WHERE r.requires=? OR r.requires IN (SELECT group_id FROM item_group_members WHERE item_id=?)", (a.id, a.id))]
+        d["groups"] = [f"{g['id']} {g['name']}" + (" (default)" if g["default_item"] == a.id else "") for g in groups_of(c, a.id)]
         d["history"] = [f"{x['date'] or '?'} {x['kind']} {x['detail'] or ''}".strip() for x in c.execute("SELECT * FROM item_events WHERE item_id=? ORDER BY date", (a.id,))]
     if t == "item_groups":
         d["members"] = [f"{m['id']} {m['name']}" + (" (default)" if m["default"] else "") + ("" if m["available"] else f" [{m['condition'] if (m['condition'] or '') in GONE_COND else m['status']}]")
@@ -848,6 +890,8 @@ def merge_items(c, target, source):
         c.execute("UPDATE outfit_slots SET with_parts=? WHERE id=?", (swap(wp), sid))
     c.execute("UPDATE item_groups SET default_item=? WHERE default_item=?", (target, source))
     c.execute("UPDATE OR IGNORE item_requires SET item_id=? WHERE item_id=?", (target, source))
+    c.execute("INSERT OR IGNORE INTO item_group_members(item_id, group_id) SELECT ?, group_id FROM item_group_members WHERE item_id=?", (target, source))
+    c.execute("DELETE FROM item_group_members WHERE item_id=?", (source,))
     c.execute("UPDATE OR IGNORE item_requires SET requires=? WHERE requires=?", (target, source))
     c.execute("DELETE FROM item_requires WHERE item_id=? AND requires=?", (target, target))
     c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (source, source))   # leftovers that would have duplicated
@@ -912,7 +956,7 @@ def cmd_require(a):
     c.commit(); print("ok", [q["ref"] for q in expand_requires(c, iid)])
 
 def cmd_group(a):
-    """group new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list"""
+    """group new NAME [W…] | add G W… | remove G W… (or remove W… = from every group) | default G W|- | rename G NAME | list"""
     c = db(); op, args = a.op, a.args
     if op == "list":
         for g in c.execute("SELECT * FROM item_groups ORDER BY id"):
@@ -921,12 +965,13 @@ def cmd_group(a):
         print("(* default, † no longer available)"); return
     if op == "new":
         gid = next_id(c, "item_groups"); c.execute("INSERT INTO item_groups(id,name) VALUES(?,?)", (gid, args[0]))
-        for w in args[1:]: set_group(c, w.upper(), gid)
+        for w in args[1:]: add_to_group(c, w.upper(), gid)
         c.commit(); print(gid); return
     if op == "add":
-        for w in args[1:]: set_group(c, w.upper(), args[0].upper())
+        for w in args[1:]: add_to_group(c, w.upper(), args[0].upper())
     elif op == "remove":
-        for w in args: set_group(c, w.upper(), None)
+        g = args[0].upper() if args and args[0].upper().startswith("G") else None
+        for w in (args[1:] if g else args): remove_from_group(c, w.upper(), g)
     elif op == "default": set_group_default(c, args[0].upper(), None if args[1] == "-" else args[1].upper())
     elif op == "rename": c.execute("UPDATE item_groups SET name=? WHERE id=?", (args[1], args[0].upper()))
     c.commit(); print("ok")
@@ -1102,7 +1147,8 @@ def cmd_export(a):
     for cat, in c.execute("SELECT DISTINCT coalesce(category,'(uncategorised)') FROM items ORDER BY 1"):
         L.append(f"\n### {cat}")
         for r in c.execute("SELECT i.*, g.missing FROM items i JOIN item_gaps g ON g.id=i.id WHERE coalesce(i.category,'(uncategorised)')=? ORDER BY i.id", (cat,)):
-            bits = [x for x in (r["maker_id"], r["colours"], r["status"] if r["status"] != "owned" else None, f"group {r['group_id']}" if r["group_id"] else None) if x]
+            gl = ", ".join(g["id"] for g in groups_of(c, r["id"]))
+            bits = [x for x in (r["maker_id"], r["colours"], r["status"] if r["status"] != "owned" else None, f"groups {gl}" if gl else None) if x]
             L.append(f"- {r['id']} **{r['name']}**" + (f" — {', '.join(bits)}" if bits else "") + (f" (part of {r['part_of']}{': ' + r['part_role'] if r['part_role'] else ''})" if r["part_of"] else "") + ("  ⚠" if r["needs_review"] else ""))
     os.makedirs(os.path.join(DATA, "exports"), exist_ok=True)
     out = os.path.join(DATA, "exports", "catalog.md"); open(out, "w").write("\n".join(L) + "\n"); print(out)
@@ -1127,7 +1173,7 @@ def main():
     p = sp.add_parser("log", help="log ID kind [detail]"); p.add_argument("id"); p.add_argument("kind"); p.add_argument("detail", nargs="?"); p.add_argument("--date"); p.add_argument("--event")
     p = sp.add_parser("outfit", help="outfit new NAME [f=v..] | slot OID SLOT ITEM|want:desc | fill SLOTROW ITEM | unslot SLOTROW")
     p.add_argument("op", choices=["new", "slot", "fill", "unslot", "variant"]); p.add_argument("args", nargs="+"); p.add_argument("--status"); p.add_argument("--optional", action="store_true"); p.add_argument("--alt"); p.add_argument("--notes")
-    p = sp.add_parser("group", help="interchangeable groups: new NAME [W…] | add G W… | remove W… | default G W|- | rename G NAME | list")
+    p = sp.add_parser("group", help="interchangeable groups: new NAME [W…] | add G W… | remove G W… (remove W… = all groups) | default G W|- | rename G NAME | list")
     p.add_argument("op", choices=["new", "add", "remove", "default", "rename", "list"]); p.add_argument("args", nargs="*")
     p = sp.add_parser("require", help="require ITEM REF… [--note …] | require ITEM --remove REF…   (REF = W… or G…: always worn with ITEM)")
     p.add_argument("item"); p.add_argument("refs", nargs="+"); p.add_argument("--remove", action="store_true"); p.add_argument("--note")
