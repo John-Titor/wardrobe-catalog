@@ -5,6 +5,18 @@ if it exists — who the owner is, their style vocabulary, related private libra
 not in this repo. This repo is code only; keep personal details and data out of it.
 Before changing anything platform-specific (Photos, thumbnails, sandbox, launcher), read `PORTABILITY.md` and add a log entry there.
 
+## Every code change — checklist
+1. **Tests first in mind.** Before changing behaviour, find the tests that cover it (`grep -rn <function> tests/`); after the change,
+   run the whole suite (`python3 -m unittest discover -s tests -t .`, ~5 s). Every bug fix gets a test that fails without it; every new
+   rule, field, Issues kind or domain operation gets one. A change that makes a test fail is a behaviour change — fix the code, or
+   update the test *on purpose* and say why in the commit message. Never commit with the suite failing.
+2. **Docs in the same commit.** Update whatever the change makes untrue or incomplete: this file (model, rules, Issues list,
+   workflows, settings, gotchas), `PORTABILITY.md` (inventory and a cross-platform log entry for anything platform-related or shared),
+   the docstrings/comments next to the code, `schema.sql` comments, and `--help` text. Re-read the section you touched.
+3. **Schema changes** follow "Schema changes" below (additive step + `schema.sql` + extend `tests/test_migrations.py`).
+4. **Shared rules** go in the domain operations ("Rules live in one place"), never duplicated in serve.py or a cmd_*.
+5. Commit code (app repo) and data (database repo) separately; run `wardrobe.py check` after anything that touches data.
+
 ## What lives here
 ```
 ~/Documents/wardrobe/
