@@ -132,6 +132,11 @@ CREATE TABLE IF NOT EXISTS photos (         -- read-only index of Photos.app ass
   original_rel TEXT, derivative_rel TEXT,  -- relative to the .photoslibrary
   favorite INTEGER
 );
+CREATE TABLE IF NOT EXISTS photo_albums (      -- v4: every album each photo is in (photos.album is only the primary one)
+  uuid TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY (uuid, album)
+);
+CREATE INDEX IF NOT EXISTS ix_photo_albums_album ON photo_albums(album);
+
 CREATE TABLE IF NOT EXISTS photo_links (
   uuid TEXT REFERENCES photos(uuid),
   target_type TEXT NOT NULL,      -- item|outfit|event

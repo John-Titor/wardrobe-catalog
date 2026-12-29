@@ -153,54 +153,67 @@ ITEM_REQUIRES_TABLE = """CREATE TABLE IF NOT EXISTS item_requires (
   PRIMARY KEY (item_id, requires))"""
 SCHEMA_VERSION = 7
 
-def migrate(c):
-    """In-place schema upgrades.
-    v2: photo_links.crop = JSON [x,y,w,h] (0-1 fractions of the image).
-    v3: outfit variants (outfits.variant_of; outfit_slots.base_slot_id/removed = overrides of the base outfit's slots),
-        item parts (items.part_of/part_role) and the parts fitted in a slot (outfit_slots.with_parts)."""
+def _migration_steps(c):
+    """(version, needed?, statements). Each step is detected by what it adds, applied in one transaction, and stamps its version.
+    RULE for new steps: additive only (ADD COLUMN, CREATE TABLE/INDEX/VIEW) — never rename or drop. Append a step, bump SCHEMA_VERSION,
+    mirror the change in schema.sql (fresh installs), and handle renamed *values* as data clean-ups (see SLOT_ALIASES)."""
     cl = lambda t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
-    pending = ("crop" not in cl("photo_links") or "variant_of" not in cl("outfits")
-               or not c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_albums'").fetchone() or "maker_note" not in cl("items")
-               or "group_id" not in cl("items") or not c.execute("SELECT 1 FROM sqlite_master WHERE name='item_requires'").fetchone())
-    if pending:   # keep a restorable copy of the old schema + data before changing anything
-        try: backup(c, f"snapshot before schema upgrade from v{schema_version(c)}")
-        except Exception as e: print(f"warning: pre-upgrade backup failed: {e}", file=sys.stderr)
-    if "crop" not in cl("photo_links"):
-        c.execute("ALTER TABLE photo_links ADD COLUMN crop TEXT")
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','2')"); c.commit()
-    if "variant_of" not in cl("outfits"):
-        c.execute("ALTER TABLE outfits ADD COLUMN variant_of TEXT REFERENCES outfits(id)")
-        c.execute("ALTER TABLE outfit_slots ADD COLUMN base_slot_id INTEGER")
-        c.execute("ALTER TABLE outfit_slots ADD COLUMN removed INTEGER DEFAULT 0")
-        c.execute("ALTER TABLE outfit_slots ADD COLUMN with_parts TEXT")
-        c.execute("ALTER TABLE items ADD COLUMN part_of TEXT REFERENCES items(id)")
-        c.execute("ALTER TABLE items ADD COLUMN part_role TEXT")
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','3')"); c.commit()
-    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_albums'").fetchone():
+    has = lambda name: bool(c.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone())
+    return [
+        # v2: photo_links.crop = JSON [x,y,w,h] (0-1 fractions of the image)
+        (2, lambda: "crop" not in cl("photo_links"), ["ALTER TABLE photo_links ADD COLUMN crop TEXT"]),
+        # v3: outfit variants (variant_of; slot overrides base_slot_id/removed), item parts (part_of/part_role), parts fitted in a slot
+        (3, lambda: "variant_of" not in cl("outfits"), [
+            "ALTER TABLE outfits ADD COLUMN variant_of TEXT REFERENCES outfits(id)",
+            "ALTER TABLE outfit_slots ADD COLUMN base_slot_id INTEGER",
+            "ALTER TABLE outfit_slots ADD COLUMN removed INTEGER DEFAULT 0",
+            "ALTER TABLE outfit_slots ADD COLUMN with_parts TEXT",
+            "ALTER TABLE items ADD COLUMN part_of TEXT REFERENCES items(id)",
+            "ALTER TABLE items ADD COLUMN part_role TEXT"]),
         # v4: a photo can be in many albums (photos.album is only its primary one, for display)
-        c.execute("CREATE TABLE photo_albums (uuid TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY (uuid, album))")
-        c.execute("CREATE INDEX ix_photo_albums_album ON photo_albums(album)")
-        c.execute("INSERT OR IGNORE INTO photo_albums SELECT uuid, album FROM photos WHERE album IS NOT NULL")
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','4')"); c.commit()
-    if "maker_note" not in cl("items"):
+        (4, lambda: not has("photo_albums"), [
+            "CREATE TABLE photo_albums (uuid TEXT NOT NULL, album TEXT NOT NULL, PRIMARY KEY (uuid, album))",
+            "CREATE INDEX ix_photo_albums_album ON photo_albums(album)",
+            "INSERT OR IGNORE INTO photo_albums SELECT uuid, album FROM photos WHERE album IS NOT NULL"]),
         # v5: items.maker_note — the maker is knowingly unknown / a one-off, so it isn't a missing field
-        c.execute("ALTER TABLE items ADD COLUMN maker_note TEXT")
-        c.execute("DROP VIEW IF EXISTS item_gaps")
-        c.execute(ITEM_GAPS_VIEW)
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','5')"); c.commit()
-    if "group_id" not in cl("items"):
-        # v6: interchangeable groups — pieces that can stand in for each other (e.g. several black base-layer suits).
-        # An outfit slot can name a group instead of a piece; a wear's item list may hold a group id ("one of these").
-        c.execute(ITEM_GROUPS_TABLE)
-        c.execute("ALTER TABLE items ADD COLUMN group_id TEXT REFERENCES item_groups(id)")
-        c.execute("ALTER TABLE outfit_slots ADD COLUMN group_id TEXT REFERENCES item_groups(id)")
-        c.execute("ALTER TABLE outfit_slots ADD COLUMN pinned INTEGER DEFAULT 0")
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','6')"); c.commit()
-    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='item_requires'").fetchone():
+        (5, lambda: "maker_note" not in cl("items"), [
+            "ALTER TABLE items ADD COLUMN maker_note TEXT", "DROP VIEW IF EXISTS item_gaps", ITEM_GAPS_VIEW]),
+        # v6: interchangeable groups; a slot can name a group; a wear's item list may hold a group id ("one of these")
+        (6, lambda: "group_id" not in cl("items"), [
+            ITEM_GROUPS_TABLE,
+            "ALTER TABLE items ADD COLUMN group_id TEXT REFERENCES item_groups(id)",
+            "ALTER TABLE outfit_slots ADD COLUMN group_id TEXT REFERENCES item_groups(id)",
+            "ALTER TABLE outfit_slots ADD COLUMN pinned INTEGER DEFAULT 0"]),
         # v7: hard dependencies — wearing a piece always brings these (breast forms / hip pads for an implant suit…)
-        c.execute(ITEM_REQUIRES_TABLE)
-        c.execute("CREATE INDEX IF NOT EXISTS ix_requires_target ON item_requires(requires)")
-        c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version','7')"); c.commit()
+        (7, lambda: not has("item_requires"), [
+            ITEM_REQUIRES_TABLE, "CREATE INDEX IF NOT EXISTS ix_requires_target ON item_requires(requires)"]),
+    ]
+
+def pre_upgrade_copy(c, v):
+    """A plain copy of the database before upgrading from schema v`v` (works without git): database/wardrobe-before-v{v}.db."""
+    out = os.path.join(DATA, f"wardrobe-before-v{v}.db")
+    if os.path.exists(out): out = os.path.join(DATA, f"wardrobe-before-v{v}-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
+    d = sqlite3.connect(out); c.backup(d); d.close()
+    return out
+
+def migrate(c):
+    """In-place schema upgrades: run every step that's still needed, oldest first. Before any change, keep a copy of the
+    database (always) and a git snapshot of the dump (if the database folder is a git repo)."""
+    steps = [(v, ddl) for v, needed, ddl in _migration_steps(c) if needed()]
+    if steps:
+        v0 = schema_version(c)
+        try: print(f"upgrading the catalog from schema v{v0} to v{steps[-1][0]} — copy kept at {pre_upgrade_copy(c, v0)}", file=sys.stderr)
+        except Exception as e: sys.exit(f"Not upgrading: couldn't save a copy of the database first ({e}).")
+        try: backup(c, f"snapshot before schema upgrade from v{v0}")
+        except Exception as e: print(f"warning: pre-upgrade git snapshot failed: {e}", file=sys.stderr)
+    for v, ddl in steps:
+        c.execute("BEGIN")                                 # one step = one transaction: all of it or none of it
+        try:
+            for stmt in ddl: c.execute(stmt)
+            c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(v),))
+            c.commit()
+        except Exception:
+            c.rollback(); raise
     for old, new in SLOT_ALIASES.items():          # data clean-up, not a schema change
         if c.execute("UPDATE outfit_slots SET slot=? WHERE slot=?", (new, old)).rowcount: c.commit()
 
@@ -451,12 +464,23 @@ def detach_variant(c, oid):
 
 def db():
     global _MIGRATED
+    os.makedirs(DATA, exist_ok=True)
     c = sqlite3.connect(DB); c.row_factory = sqlite3.Row
     # PERSIST: never delete the journal file (deletes are blocked in some sandboxes; harmless on macOS)
     c.execute("PRAGMA journal_mode=PERSIST"); c.execute("PRAGMA foreign_keys=ON")
-    if not _MIGRATED and c.execute("SELECT 1 FROM sqlite_master WHERE name='photo_links'").fetchone():
-        migrate(c); _MIGRATED = True
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='items'").fetchone():
+        init_schema(c)                                     # new install: create the current schema
+    v = int(schema_version(c) or 0)
+    if v > SCHEMA_VERSION:
+        c.close()
+        sys.exit(f"This catalog uses schema v{v}, but this copy of the app only understands up to v{SCHEMA_VERSION}.\n"
+                 f"Update the app (e.g. `git pull` in {HERE}) and try again. Nothing was changed.")
+    if not _MIGRATED: migrate(c); _MIGRATED = True
     return c
+
+def init_schema(c):
+    c.executescript(open(os.path.join(HERE, "schema.sql"), encoding="utf-8").read())
+    c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(SCHEMA_VERSION),)); c.commit()
 
 def next_id(c, table):
     p = PREFIX[table]
@@ -490,8 +514,7 @@ def apply_fields(c, table, rid, pairs):
 
 # ---------- commands ----------
 def cmd_init(a):
-    c = db(); c.executescript(open(os.path.join(HERE, "schema.sql")).read())
-    c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(SCHEMA_VERSION),)); c.commit(); print("ok", DB)
+    c = db(); print("ok", DB, f"(schema v{schema_version(c)})")   # db() creates the schema in a new database
 
 def cmd_add(a):
     c = db(); out = []

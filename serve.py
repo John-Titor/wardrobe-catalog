@@ -674,6 +674,7 @@ if __name__ == "__main__":
         print(f"Wardrobe already running → {running}")
         if "--no-browser" not in sys.argv: webbrowser.open(running)
         sys.exit(0)
+    W.db().close()                      # create / check / upgrade the catalog before serving (exits if it's newer than this app)
     srv = None
     for pt in range(PORT, PORT + 10):   # skip ports other apps already use
         try: srv = ThreadingHTTPServer(("127.0.0.1", pt), H); break

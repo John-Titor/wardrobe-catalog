@@ -43,6 +43,20 @@ The app finds its data at `../database` relative to wardrobe.py; override with `
   To run exactly the matching code, check out `app` at the recorded app commit. Swap a restored db in only while the app is closed.
 - Code changes are committed to the app repo separately; never commit data there.
 
+## Schema changes (migrations)
+- **On open** (`wardrobe.db()`, used by the app at startup and by every CLI command): an empty database gets the current schema
+  from `schema.sql` (no `init` needed); a database whose schema is **newer than the code refuses to open** (the app and CLI exit with
+  "update the app"; nothing is changed); an older one is upgraded by running every still-needed step in `_migration_steps()`.
+- **Before upgrading**, a plain copy is always saved as `database/wardrobe-before-v<N>.db` (works without git; `*.db` is git-ignored),
+  plus a git snapshot of the dump if the database folder is a git repo. If the copy can't be written, the upgrade doesn't happen.
+- Each step is detected by what it adds (a column or table), runs in **one transaction** and stamps `meta.schema_version`; a failure
+  rolls that step back, so a retry simply resumes.
+- **Adding a schema change:** append a step to `_migration_steps()` and bump `SCHEMA_VERSION`; make the same change in `schema.sql`
+  so new installs get it (a fresh database must match an upgraded one — compare table/column lists). Keep it **additive**: add columns,
+  tables, indexes, views; never rename or drop. A renamed *value* is a data clean-up applied on open (e.g. `SLOT_ALIASES`).
+  Test by restoring an old tagged dump (`git -C database show schema-v5:catalog.sql`) into a scratch folder and opening it.
+- Older app code on a newer catalog is not supported — it refuses to start; update the app.
+
 ## Model
 - **items** (W###) — a physical piece. Only `name` is required. `needs_review=1` = Claude guessed; confirm with user before relying on it. `attrs` JSON holds category-specific extras (kig: character, eyes, vision, case dims).
 - **item_events** — append-only ledger: ordered/received/worn/damaged/repaired/lent/sold/retired. `wardrobe.py log` updates status/condition as a side effect.
