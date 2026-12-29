@@ -41,6 +41,9 @@ FROM items;"""
 
 # ---------- per-user settings (database/settings.json; optional) ----------
 DEFAULT_SETTINGS = {"photos": {"primary_album_prefixes": [], "default_open_folders": []}}
+def read_text(path):
+    with open(path, encoding="utf-8") as f: return f.read()
+
 def settings():
     """DEFAULT_SETTINGS overlaid with database/settings.json, if present. Personal defaults live there, not in code."""
     out = json.loads(json.dumps(DEFAULT_SETTINGS))
@@ -67,7 +70,7 @@ def app_commit():
         return h + ("+edits" if dirty else "")
     except Exception: return "unknown"
 
-def dump(c, path=DUMP):
+def dump(c, path=None):
     """Write the catalog as SQL text: full schema (exactly as of this schema version) + all rows except the rebuildable Photos index.
     The header records the schema version and the app commit, so any historical dump can be restored with matching code."""
     counts = {t: c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("items", "outfits", "outfit_slots", "events", "makers", "photo_links", "item_events", "wears")}
@@ -79,7 +82,7 @@ def dump(c, path=DUMP):
              "-- restore: python3 app/wardrobe.py restore <this file>  (newer app code upgrades older schemas automatically)", ""]
     skip = tuple(f'INSERT INTO "{t}"' for t in DUMP_SKIP_ROWS)
     lines += [l for l in c.iterdump() if not l.startswith(skip)]
-    tmp = path + ".tmp"
+    path = path or DUMP; tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
     return counts
@@ -95,7 +98,7 @@ def backup(c, message="catalog snapshot", trailer=""):
     if _git("diff", "--cached", "--quiet", check=False).returncode == 0: return None
     body = lambda t: t.split("\n\n", 1)[1] if "\n\n" in t else t      # everything after the header block (first blank line)
     prev = _git("show", "HEAD:catalog.sql", check=False)
-    if prev.returncode == 0 and body(prev.stdout) == body(open(DUMP, encoding="utf-8").read()):   # only the header moved (e.g. a new app commit)
+    if prev.returncode == 0 and body(prev.stdout) == body(read_text(DUMP)):   # only the header moved (e.g. a new app commit)
         _git("reset", "-q", "HEAD", "catalog.sql"); _git("checkout", "-q", "--", "catalog.sql"); return None
     v = schema_version(c)
     _git("commit", "-q", "-m", f"{message}\n\nschema v{v} · app {app_commit()}" + (f"\n\n{trailer}" if trailer else ""))
@@ -106,7 +109,7 @@ def restore(src, out=None):
     """Build a NEW database from a dump (never touches the live one). Older schemas are upgraded by migrate() on first open."""
     out = out or os.path.join(DATA, f"restored-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
     if os.path.exists(out): raise ValueError(f"{out} already exists")
-    r = sqlite3.connect(out); r.execute("PRAGMA journal_mode=PERSIST"); r.executescript(open(src, encoding="utf-8").read())
+    r = sqlite3.connect(out); r.execute("PRAGMA journal_mode=PERSIST"); r.executescript(read_text(src))
     # dumps leave out the Photos index; placeholder rows keep photo links valid until `photos-sync` fills them in
     r.execute("INSERT OR IGNORE INTO photos(uuid, kind) SELECT DISTINCT uuid, 'photo' FROM photo_links"); r.commit()
     v = schema_version(r); r.close()
@@ -140,9 +143,9 @@ def set_categories(c, cats):
     c.execute("INSERT OR REPLACE INTO meta VALUES('categories', ?)", (json.dumps(list(dict.fromkeys(x.strip() for x in cats if x.strip()))),))
 
 def photos_lib():
-    """The Photos library: $WARDROBE_PHOTOS_LIB, settings.json photos.library, or the macOS default."""
-    for p in [os.environ.get("WARDROBE_PHOTOS_LIB"), (settings().get("photos") or {}).get("library"),
-              "~/Pictures/Photos Library.photoslibrary"]:
+    """The Photos library: $WARDROBE_PHOTOS_LIB (if set, only that), settings.json photos.library, or the macOS default."""
+    env = os.environ.get("WARDROBE_PHOTOS_LIB")
+    for p in ([env] if env else [(settings().get("photos") or {}).get("library"), "~/Pictures/Photos Library.photoslibrary"]):
         if p and os.path.isdir(os.path.expanduser(p)): return os.path.expanduser(p)
     raise DomainError("Photos library not found; set WARDROBE_PHOTOS_LIB or photos.library in settings.json")
 
@@ -569,7 +572,7 @@ def db():
     return c
 
 def init_schema(c):
-    c.executescript(open(os.path.join(HERE, "schema.sql"), encoding="utf-8").read())
+    c.executescript(read_text(os.path.join(HERE, "schema.sql")))
     c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version',?)", (str(SCHEMA_VERSION),)); c.commit()
 
 def next_id(c, table):
@@ -596,8 +599,11 @@ def apply_fields(c, table, rid, pairs):
         v = None if v == "" else v
         if k.startswith("attrs."):
             if attrs is None:
-                row = c.execute(f"SELECT attrs FROM {table} WHERE id=?", (rid,)).fetchone()
-                attrs = json.loads(row[0]) if row and row[0] else {}
+                if "attrs" in sets: attrs = json.loads(sets.pop("attrs") or "{}")     # attrs={…} given earlier in this command
+                else:
+                    row = c.execute(f"SELECT attrs FROM {table} WHERE id=?", (rid,)).fetchone()
+                    try: attrs = json.loads(row[0]) if row and row[0] else {}
+                    except ValueError: attrs = {}
             attrs[k[6:]] = v
         elif table == "outfits" and k == "variant_of": set_variant_of(c, rid, v)
         elif table == "items" and k == "part_of": set_part_of(c, rid, v)
