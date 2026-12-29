@@ -59,7 +59,12 @@ def schema_version(c):
     return int(r[0]) if r else 0
 
 def app_commit():
-    try: return subprocess.run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip() or "uncommitted"
+    """Short commit of the app code, '+edits' if the working tree has uncommitted changes to tracked files."""
+    try:
+        h = subprocess.run(["git", "-C", HERE, "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10).stdout.strip()
+        if not h: return "uncommitted"
+        dirty = subprocess.run(["git", "-C", HERE, "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=10).stdout.strip()
+        return h + ("+edits" if dirty else "")
     except Exception: return "unknown"
 
 def dump(c, path=DUMP):
@@ -88,9 +93,9 @@ def backup(c, message="catalog snapshot", trailer=""):
     if not os.path.isdir(os.path.join(DATA, ".git")): return None
     dump(c); _git("add", "catalog.sql")
     if _git("diff", "--cached", "--quiet", check=False).returncode == 0: return None
-    changed = [l for l in _git("diff", "--cached", "-U0", "catalog.sql").stdout.splitlines()
-               if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-    if all(l[1:].startswith("-- ") for l in changed):     # only header comments moved (e.g. a new app commit): not a data change
+    body = lambda t: t.split("\n\n", 1)[1] if "\n\n" in t else t      # everything after the header block (first blank line)
+    prev = _git("show", "HEAD:catalog.sql", check=False)
+    if prev.returncode == 0 and body(prev.stdout) == body(open(DUMP, encoding="utf-8").read()):   # only the header moved (e.g. a new app commit)
         _git("reset", "-q", "HEAD", "catalog.sql"); _git("checkout", "-q", "--", "catalog.sql"); return None
     v = schema_version(c)
     _git("commit", "-q", "-m", f"{message}\n\nschema v{v} · app {app_commit()}" + (f"\n\n{trailer}" if trailer else ""))
@@ -101,7 +106,9 @@ def restore(src, out=None):
     """Build a NEW database from a dump (never touches the live one). Older schemas are upgraded by migrate() on first open."""
     out = out or os.path.join(DATA, f"restored-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
     if os.path.exists(out): raise ValueError(f"{out} already exists")
-    r = sqlite3.connect(out); r.execute("PRAGMA journal_mode=PERSIST"); r.executescript(open(src, encoding="utf-8").read()); r.commit()
+    r = sqlite3.connect(out); r.execute("PRAGMA journal_mode=PERSIST"); r.executescript(open(src, encoding="utf-8").read())
+    # dumps leave out the Photos index; placeholder rows keep photo links valid until `photos-sync` fills them in
+    r.execute("INSERT OR IGNORE INTO photos(uuid, kind) SELECT DISTINCT uuid, 'photo' FROM photo_links"); r.commit()
     v = schema_version(r); r.close()
     return out, v
 
@@ -133,11 +140,11 @@ def set_categories(c, cats):
     c.execute("INSERT OR REPLACE INTO meta VALUES('categories', ?)", (json.dumps(list(dict.fromkeys(x.strip() for x in cats if x.strip()))),))
 
 def photos_lib():
-    for p in [os.environ.get("WARDROBE_PHOTOS_LIB"),
-              os.path.expanduser("~/mnt/Pictures/Photos Library.photoslibrary"),
-              os.path.expanduser("~/Pictures/Photos Library.photoslibrary")]:
-        if p and os.path.isdir(p): return p
-    sys.exit("Photos library not found; set WARDROBE_PHOTOS_LIB")
+    """The Photos library: $WARDROBE_PHOTOS_LIB, settings.json photos.library, or the macOS default."""
+    for p in [os.environ.get("WARDROBE_PHOTOS_LIB"), (settings().get("photos") or {}).get("library"),
+              "~/Pictures/Photos Library.photoslibrary"]:
+        if p and os.path.isdir(os.path.expanduser(p)): return os.path.expanduser(p)
+    raise DomainError("Photos library not found; set WARDROBE_PHOTOS_LIB or photos.library in settings.json")
 
 _MIGRATED = False
 ITEM_GROUPS_TABLE = """CREATE TABLE IF NOT EXISTS item_groups (
@@ -211,7 +218,7 @@ def migrate(c):
     if steps:
         v0 = schema_version(c)
         try: print(f"upgrading the catalog from schema v{v0} to v{steps[-1][0]} — copy kept at {pre_upgrade_copy(c, v0)}", file=sys.stderr)
-        except Exception as e: sys.exit(f"Not upgrading: couldn't save a copy of the database first ({e}).")
+        except Exception as e: raise RuntimeError(f"Not upgrading: couldn't save a copy of the database first ({e}).")
         try: backup(c, f"snapshot before schema upgrade from v{v0}")
         except Exception as e: print(f"warning: pre-upgrade git snapshot failed: {e}", file=sys.stderr)
     for v, ddl in steps:
@@ -313,6 +320,11 @@ def group_pick(c, gid, exclude=()):
     for m in group_members(c, gid):
         if m["available"] and m["id"] not in exclude: return m["id"]
     return None
+
+def group_outfits(c, gid):
+    """Outfits that use a group in a slot, including variants that inherit that slot."""
+    return [f"{oid} {name} ({s['slot']})" for oid, name in c.execute("SELECT id, name FROM outfits ORDER BY CAST(substr(id,2) AS INT)").fetchall()
+            for s in live_slots(c, oid) if s.get("group_id") == gid and not s.get("item_id")]
 
 def slot_ref(s):
     """What fills a slot: an item id, a group id, or None (gap)."""
@@ -551,7 +563,7 @@ def db():
     v = int(schema_version(c) or 0)
     if v > SCHEMA_VERSION:
         c.close()
-        sys.exit(f"This catalog uses schema v{v}, but this copy of the app only understands up to v{SCHEMA_VERSION}.\n"
+        raise SchemaTooNew(f"This catalog uses schema v{v}, but this copy of the app only understands up to v{SCHEMA_VERSION}.\n"
                  f"Update the app (e.g. `git pull` in {HERE}) and try again. Nothing was changed.")
     if not _MIGRATED: migrate(c); _MIGRATED = True
     return c
@@ -571,7 +583,10 @@ def next_id(c, table):
     return f"{p}{n:03d}"
 
 def cols(c, table): return [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
-def table_for(i): return {"W": "items", "O": "outfits", "E": "events", "G": "item_groups"}.get(i[:1].upper())
+def table_for(i):
+    """W001/O001/E001/G001 → its table; anything else (e.g. a maker slug like 'wyu') → makers."""
+    import re as _re
+    return {"W": "items", "O": "outfits", "E": "events", "G": "item_groups"}[i[0].upper()] if _re.fullmatch(r"[WOEGwoeg]\d+", i or "") else "makers"
 
 def apply_fields(c, table, rid, pairs):
     """pairs: ['field=value', 'attrs.key=value', ...]; empty value -> NULL"""
@@ -584,6 +599,11 @@ def apply_fields(c, table, rid, pairs):
                 row = c.execute(f"SELECT attrs FROM {table} WHERE id=?", (rid,)).fetchone()
                 attrs = json.loads(row[0]) if row and row[0] else {}
             attrs[k[6:]] = v
+        elif table == "outfits" and k == "variant_of": set_variant_of(c, rid, v)
+        elif table == "items" and k == "part_of": set_part_of(c, rid, v)
+        elif table == "items" and k == "group_id": set_group(c, rid, v)
+        elif table == "item_groups" and k == "default_item": set_group_default(c, rid, v)
+        elif k == "attrs": sets[k] = check_attrs(v)
         elif k in valid and k not in ("id", "created_at"):
             sets[k] = v
         else: sys.exit(f"unknown field '{k}' for {table}. Valid: {', '.join(valid)}")
@@ -594,6 +614,117 @@ def apply_fields(c, table, rid, pairs):
     if "updated_at" in valid: sets["updated_at"] = dt.datetime.now().isoformat(timespec="seconds")
     if sets:
         c.execute(f"UPDATE {table} SET {', '.join(k+'=?' for k in sets)} WHERE id=?", (*sets.values(), rid))
+
+# ---------- domain operations (shared by the CLI and the API — one set of rules) ----------
+class SchemaTooNew(RuntimeError):
+    """The catalog was written by a newer app. Nothing was changed; update the app."""
+
+class DomainError(ValueError):
+    """A request the catalog's rules refuse (bad reference, loop, invalid value). The API answers 400, the CLI exits with the message."""
+
+def _exists(c, table, rid): return bool(rid) and bool(c.execute(f"SELECT 1 FROM {table} WHERE id=?", (rid,)).fetchone())
+
+def check_attrs(v):
+    """attrs must be a JSON object (or empty). Returns the JSON text to store, or None."""
+    if v in (None, "", {}): return None
+    if isinstance(v, str):
+        try: v = json.loads(v)
+        except ValueError: raise DomainError("attrs must be a JSON object, e.g. {\"eyes\": \"blue\"} (or use attrs.key=value)")
+    if not isinstance(v, dict): raise DomainError("attrs must be a JSON object")
+    v = {a: b for a, b in v.items() if b not in (None, "")}
+    return json.dumps(v, ensure_ascii=False) if v else None
+
+def log_event(c, iid, kind, date=None, detail=None, event_id=None):
+    """Append to an item's history, with the status/condition side effects of that kind of event."""
+    if not _exists(c, "items", iid): raise DomainError("no such item " + str(iid))
+    if not kind: raise DomainError("kind required")
+    date = date or dt.date.today().isoformat(); event_id = event_id or None
+    if event_id and not _exists(c, "events", event_id): raise DomainError("no such event " + event_id)
+    if kind == "worn":
+        if not log_worn(c, iid, date, event_id, detail or None):
+            raise DomainError("already logged as worn on that date" + (" at that event" if event_id else ""))
+        return
+    c.execute("INSERT INTO item_events(item_id,date,kind,detail,event_id) VALUES(?,?,?,?,?)", (iid, date, kind, detail or None, event_id))
+    if kind in ("sold", "gifted", "retired", "lost", "lent"): c.execute("UPDATE items SET status=? WHERE id=?", (kind, iid))
+    if kind in ("sold", "gifted"): c.execute("UPDATE items SET condition='passed on' WHERE id=?", (iid,))
+    if kind == "retired": c.execute("UPDATE items SET condition='retired' WHERE id=?", (iid,))
+    if kind in ("returned", "received", "acquired"): c.execute("UPDATE items SET status='owned' WHERE id=?", (iid,))
+    if kind in ("damaged", "repaired"): c.execute("UPDATE items SET condition=? WHERE id=?", (kind, iid))
+
+def create_outfit(c, name, status=None):
+    i = next_id(c, "outfits"); c.execute("INSERT INTO outfits(id,name,status) VALUES(?,?,?)", (i, name or "New outfit", status or "concept")); return i
+
+def create_variant(c, base, name=None, status=None):
+    b = c.execute("SELECT * FROM outfits WHERE id=?", (base,)).fetchone()
+    if not b: raise DomainError("no such outfit " + str(base))
+    i = next_id(c, "outfits")
+    c.execute("INSERT INTO outfits(id,name,status,variant_of,character,tags,fit_config) VALUES(?,?,?,?,?,?,?)",
+              (i, name or b["name"] + " — variant", status or "concept", base, b["character"], b["tags"], b["fit_config"]))
+    return i
+
+def set_variant_of(c, oid, base):
+    """Make `oid` a variant of `base` keeping only its differences (or standalone with base=None), without losing what it looks like."""
+    if base:
+        if base == oid or oid in outfit_ancestors(c, base): raise DomainError("an outfit can't be a variant of itself or of its own variants")
+        if not _exists(c, "outfits", base): raise DomainError("no such outfit " + base)
+        detach_variant(c, oid); attach_variant(c, oid, base)
+    else: detach_variant(c, oid)
+
+def set_part_of(c, iid, parent):
+    if parent:
+        if parent == iid or iid in item_ancestors(c, parent): raise DomainError("an item can't be a part of itself or of one of its own parts")
+        if not _exists(c, "items", parent): raise DomainError("no such item " + parent)
+    c.execute("UPDATE items SET part_of=? WHERE id=?", (parent or None, iid))
+
+def set_group(c, iid, gid):
+    """Put a piece in a group (or none). Leaving a group clears it as that group's default."""
+    if gid and not _exists(c, "item_groups", gid): raise DomainError("no such group " + gid)
+    c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=? AND id IS NOT ?", (iid, gid or None))
+    c.execute("UPDATE items SET group_id=? WHERE id=?", (gid or None, iid))
+
+def set_group_default(c, gid, iid):
+    if iid and (c.execute("SELECT group_id FROM items WHERE id=?", (iid,)).fetchone() or [None])[0] != gid: raise DomainError(f"{iid} isn't in {gid}")
+    c.execute("UPDATE item_groups SET default_item=? WHERE id=?", (iid or None, gid))
+
+SLOT_FIELDS = ("slot", "item_id", "group_id", "want", "required", "alternates", "notes", "with_parts", "pinned", "base_slot_id")
+def slot_values(patch):
+    """Normalise a slot change: a G… in item_id means the group; a group slot names no specific piece (no parts, not pinned);
+    old slot names map to current ones; only real slot fields; base_slot_id may only be cleared ('keep as addition')."""
+    b = {k: (None if isinstance(v, str) and v.strip() == "" else v) for k, v in patch.items()}
+    bad = [k for k in b if k not in SLOT_FIELDS]
+    if bad: raise DomainError("bad slot field " + ", ".join(bad))
+    if b.get("base_slot_id") is not None: raise DomainError("base_slot_id can only be cleared here")
+    if str(b.get("item_id") or "").upper().startswith("G"): b["group_id"], b["item_id"] = b["item_id"].upper(), None
+    if b.get("group_id"): b.update(item_id=None, with_parts=None, pinned=0)
+    elif b.get("item_id"): b["group_id"] = None
+    if b.get("slot"): b["slot"] = norm_slot(b["slot"])
+    for k in ("required", "pinned"):
+        if isinstance(b.get(k), bool): b[k] = int(b[k])
+    return b
+
+def update_slot(c, sid, patch):
+    r = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()
+    if not r: raise DomainError("no such slot")
+    b = slot_values(patch)
+    if b.get("item_id") and not _exists(c, "items", b["item_id"]): raise DomainError("no such item " + b["item_id"])
+    if b.get("group_id") and not _exists(c, "item_groups", b["group_id"]): raise DomainError("no such group " + b["group_id"])
+    if b: c.execute(f"UPDATE outfit_slots SET {', '.join(k + '=?' for k in b)} WHERE id=?", (*b.values(), sid))
+    return r[0]
+
+def delete_item(c, iid):
+    """Delete an item and every reference to it: slots it fills become gaps naming it; parts, group defaults, requirements,
+    backups, fitted parts, photo links and history go."""
+    r = c.execute("SELECT name FROM items WHERE id=?", (iid,)).fetchone()
+    if not r: raise DomainError("no such item " + str(iid))
+    c.execute("UPDATE outfit_slots SET want=coalesce(want, ?), item_id=NULL WHERE item_id=?", (f"(deleted {iid}) {r[0]}", iid))
+    c.execute("UPDATE items SET part_of=NULL WHERE part_of=?", (iid,))
+    c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
+    c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (iid, iid))
+    for col in ("alternates", "with_parts"):
+        for sid, v in c.execute(f"SELECT id, {col} FROM outfit_slots WHERE ','||coalesce({col},'')||',' LIKE ?", (f"%,{iid},%",)).fetchall():
+            c.execute(f"UPDATE outfit_slots SET {col}=? WHERE id=?", (",".join(x for x in v.split(",") if x and x != iid) or None, sid))
+    for t, col in (("photo_links", "target_id"), ("item_events", "item_id")): c.execute(f"DELETE FROM {t} WHERE {col}=?", (iid,))
+    c.execute("DELETE FROM items WHERE id=?", (iid,))
 
 # ---------- commands ----------
 def cmd_init(a):
@@ -630,7 +761,7 @@ def cmd_show(a):
     if t == "item_groups":
         d["members"] = [f"{m['id']} {m['name']}" + (" (default)" if m["default"] else "") + ("" if m["available"] else f" [{m['condition'] if (m['condition'] or '') in GONE_COND else m['status']}]")
                         for m in group_members(c, a.id)]
-        d["outfits"] = sorted({f"{r[0]} {r[1]} ({r[2]})" for r in c.execute("SELECT s.outfit_id, o.name, s.slot FROM outfit_slots s JOIN outfits o ON o.id=s.outfit_id WHERE s.group_id=?", (a.id,))})
+        d["outfits"] = group_outfits(c, a.id)
     if t == "outfits":
         nm = lambda i: (c.execute("SELECT name FROM items WHERE id=?", (i,)).fetchone() or [""])[0]
         gn = lambda g: (c.execute("SELECT name FROM item_groups WHERE id=?", (g,)).fetchone() or [""])[0]
@@ -738,20 +869,12 @@ def cmd_merge(a):
     c = db(); r = merge_items(c, a.target, a.source); c.commit(); print(json.dumps(r))
 
 def cmd_log(a):
-    c = db(); c.execute("INSERT INTO item_events(item_id,date,kind,detail,event_id) VALUES(?,?,?,?,?)",
-                        (a.id, a.date or dt.date.today().isoformat(), a.kind, a.detail, a.event))
-    if a.kind in ("sold", "gifted", "retired", "lost", "lent"): c.execute("UPDATE items SET status=? WHERE id=?", (a.kind, a.id))
-    if a.kind in ("sold", "gifted"): c.execute("UPDATE items SET condition='passed on' WHERE id=?", (a.id,))
-    if a.kind == "retired": c.execute("UPDATE items SET condition='retired' WHERE id=?", (a.id,))
-    if a.kind in ("returned", "received"): c.execute("UPDATE items SET status='owned' WHERE id=?", (a.id,))
-    if a.kind == "damaged": c.execute("UPDATE items SET condition='damaged' WHERE id=?", (a.id,))
-    if a.kind == "repaired": c.execute("UPDATE items SET condition='repaired' WHERE id=?", (a.id,))
-    c.commit(); print("ok")
+    c = db(); log_event(c, a.id.upper(), a.kind, a.date, a.detail, a.event); c.commit(); print("ok")
 
 def cmd_outfit(a):
     c = db()
     if a.op == "new":
-        i = next_id(c, "outfits"); c.execute("INSERT INTO outfits(id,name,status) VALUES(?,?,?)", (i, a.args[0], a.status or "complete"))
+        i = create_outfit(c, a.args[0], a.status)
         apply_fields(c, "outfits", i, a.args[1:]); c.commit(); print(i)
     elif a.op == "slot":   # outfit slot O001 face W012   |   outfit slot O001 hands "want:black opera gloves"
         oid, slot, what = a.args[:3]; slot = norm_slot(slot)
@@ -764,12 +887,9 @@ def cmd_outfit(a):
     elif a.op == "unslot":  # outfit unslot <slot row id>
         delete_slot(c, int(a.args[0])); c.commit(); print("ok")
     elif a.op == "variant":  # outfit variant O006 "Maid kitty — pink"   → new outfit inheriting O006's pieces
-        i = next_id(c, "outfits"); base = c.execute("SELECT status FROM outfits WHERE id=?", (a.args[0],)).fetchone()
-        if not base: sys.exit("no such outfit")
-        c.execute("INSERT INTO outfits(id,name,status,variant_of) VALUES(?,?,?,?)", (i, a.args[1] if len(a.args) > 1 else a.args[0] + " variant", base[0], a.args[0])); c.commit(); print(i)
+        i = create_variant(c, a.args[0].upper(), a.args[1] if len(a.args) > 1 else None, a.status); c.commit(); print(i)
     elif a.op == "fill":    # outfit fill <slot row id> W012|G001
-        x = a.args[1].upper()
-        c.execute("UPDATE outfit_slots SET item_id=?, group_id=? WHERE id=?", (None if x.startswith("G") else x, x if x.startswith("G") else None, a.args[0])); c.commit(); print("ok")
+        update_slot(c, int(a.args[0]), {"item_id": a.args[1].upper()}); c.commit(); print("ok")
 
 def cmd_require(a):
     """require W158 W029 [G002 …] [--note …]  |  require W158 --remove W029"""
@@ -793,16 +913,13 @@ def cmd_group(a):
         print("(* default, † no longer available)"); return
     if op == "new":
         gid = next_id(c, "item_groups"); c.execute("INSERT INTO item_groups(id,name) VALUES(?,?)", (gid, args[0]))
-        for w in args[1:]: c.execute("UPDATE items SET group_id=? WHERE id=?", (gid, w.upper()))
+        for w in args[1:]: set_group(c, w.upper(), gid)
         c.commit(); print(gid); return
     if op == "add":
-        for w in args[1:]: c.execute("UPDATE items SET group_id=? WHERE id=?", (args[0].upper(), w.upper()))
+        for w in args[1:]: set_group(c, w.upper(), args[0].upper())
     elif op == "remove":
-        for w in args: c.execute("UPDATE items SET group_id=NULL WHERE id=?", (w.upper(),)); c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (w.upper(),))
-    elif op == "default":
-        d = None if args[1] == "-" else args[1].upper()
-        if d and (c.execute("SELECT group_id FROM items WHERE id=?", (d,)).fetchone() or [None])[0] != args[0].upper(): sys.exit(f"{d} isn't in {args[0]}")
-        c.execute("UPDATE item_groups SET default_item=? WHERE id=?", (d, args[0].upper()))
+        for w in args: set_group(c, w.upper(), None)
+    elif op == "default": set_group_default(c, args[0].upper(), None if args[1] == "-" else args[1].upper())
     elif op == "rename": c.execute("UPDATE item_groups SET name=? WHERE id=?", (args[1], args[0].upper()))
     c.commit(); print("ok")
 
@@ -874,49 +991,52 @@ def cmd_photos_sync(a):
     """Copy Photos.sqlite to a temp dir and index every asset that is in an album (all of its albums) or has a keyword.
     --roots limits which top-level folders are indexed (default: the whole library)."""
     lib = photos_lib(); tmp = tempfile.mkdtemp()
-    for f in ("Photos.sqlite", "Photos.sqlite-wal", "Photos.sqlite-shm"):
-        s = os.path.join(lib, "database", f)
-        if os.path.exists(s): shutil.copy(s, tmp)
-    p = sqlite3.connect(f"file:{tmp}/Photos.sqlite?mode=ro", uri=True)
-    jt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%ASSETS' ESCAPE '\\'")
-          if any(r[1].endswith("ALBUMS") for r in p.execute(f"PRAGMA table_info({t})"))][0]
-    jc = {r[1].split("_")[1].rstrip("0123456789") if False else r[1]: r[1] for r in p.execute(f"PRAGMA table_info({jt})")}
-    acol = [k for k in jc if k.endswith("ASSETS") and not k.startswith("Z_FOK")][0]; bcol = [k for k in jc if k.endswith("ALBUMS")][0]
-    kt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%KEYWORDS' ESCAPE '\\'")][0]
-    kcols = [r[1] for r in p.execute(f"PRAGMA table_info({kt})")]
-    alb = {r[0]: (r[1], r[2]) for r in p.execute("SELECT Z_PK,ZTITLE,ZPARENTFOLDER FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0")}
-    regular = {r[0] for r in p.execute("SELECT Z_PK FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0 AND ZKIND=2 AND ZTITLE IS NOT NULL")}
-    def path(pk):
-        out = []
-        while pk in alb and alb[pk][0]: out.append(alb[pk][0].replace("/", "\u2215")); pk = alb[pk][1]  # '/' inside a title → '∕' so paths stay unambiguous
-        return "/".join(reversed(out))
-    roots = tuple(a.roots or [""])
-    kw = {}
-    for uuid, k in p.execute(f"""SELECT a.ZUUID, k.ZTITLE FROM {kt} j JOIN ZKEYWORD k ON k.Z_PK=j.{kcols[1]}
-            JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.Z_PK=j.{kcols[0]} JOIN ZASSET a ON a.Z_PK=aa.ZASSET"""):
-        if k != "Photo Stream": kw.setdefault(uuid, []).append(k)
-    member = {}                                     # asset pk → every album path it is in
-    for apk, bpk in p.execute(f"SELECT {acol},{bcol} FROM {jt}"):
-        if bpk not in regular: continue
-        pa = path(bpk)
-        if pa and pa.startswith(roots): member.setdefault(apk, set()).add(pa)
-    pref = tuple(settings()["photos"]["primary_album_prefixes"])   # albums under these folders win for display
-    primary = lambda s: sorted(s, key=lambda x: (not (pref and x.startswith(pref)), x.lower()))[0]
-    assets = {k: primary(v) for k, v in member.items()}
-    c = db(); n = 0
-    c.execute("DELETE FROM photo_albums")              # rebuilt from scratch each sync (albums get renamed / emptied)
-    for r in p.execute("SELECT Z_PK,ZUUID,ZDATECREATED,ZFILENAME,ZDIRECTORY,ZKIND,ZFAVORITE FROM ZASSET WHERE ZTRASHEDSTATE=0"):
-        pk, uuid, created, fn, d, kind, fav = r
-        if pk not in assets and uuid not in kw: continue
-        taken = (APPLE_EPOCH + dt.timedelta(seconds=created)).isoformat(timespec="seconds") if created else None
-        c.execute("""INSERT INTO photos(uuid,album,taken,filename,kind,keywords,original_rel,favorite) VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(uuid) DO UPDATE SET album=excluded.album,keywords=excluded.keywords,favorite=excluded.favorite""",
-                  (uuid, assets.get(pk), taken, fn, "video" if kind == 1 else "photo", ",".join(kw.get(uuid, [])) or None,
-                   f"originals/{d}/{fn}" if d else None, fav)); n += 1
-        for pa in member.get(pk, ()): c.execute("INSERT OR IGNORE INTO photo_albums VALUES(?,?)", (uuid, pa))
-    c.execute("UPDATE photos SET album=NULL WHERE album IS NOT NULL AND uuid NOT IN (SELECT uuid FROM photo_albums)")
-    c.commit(); shutil.rmtree(tmp)
-    print(f"indexed {n} assets in {c.execute('SELECT count(DISTINCT album) FROM photo_albums').fetchone()[0]} albums")
+    try:
+        for f in ("Photos.sqlite", "Photos.sqlite-wal", "Photos.sqlite-shm"):
+            s = os.path.join(lib, "database", f)
+            if os.path.exists(s): shutil.copy(s, tmp)
+        p = sqlite3.connect(f"file:{tmp}/Photos.sqlite?mode=ro", uri=True)
+        jt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%ASSETS' ESCAPE '\\'")
+              if any(r[1].endswith("ALBUMS") for r in p.execute(f"PRAGMA table_info({t})"))][0]
+        jc = {r[1]: r[1] for r in p.execute(f"PRAGMA table_info({jt})")}
+        acol = [k for k in jc if k.endswith("ASSETS") and not k.startswith("Z_FOK")][0]; bcol = [k for k in jc if k.endswith("ALBUMS")][0]
+        kt = [t for (t,) in p.execute("SELECT name FROM sqlite_master WHERE name LIKE 'Z\\_%KEYWORDS' ESCAPE '\\'")][0]
+        kcols = [r[1] for r in p.execute(f"PRAGMA table_info({kt})")]
+        alb = {r[0]: (r[1], r[2]) for r in p.execute("SELECT Z_PK,ZTITLE,ZPARENTFOLDER FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0")}
+        regular = {r[0] for r in p.execute("SELECT Z_PK FROM ZGENERICALBUM WHERE ZTRASHEDSTATE=0 AND ZKIND=2 AND ZTITLE IS NOT NULL")}
+        def path(pk):
+            out = []
+            while pk in alb and alb[pk][0]: out.append(alb[pk][0].replace("/", "\u2215")); pk = alb[pk][1]  # '/' inside a title → '∕' so paths stay unambiguous
+            return "/".join(reversed(out))
+        roots = tuple(a.roots or [""])
+        kw = {}
+        for uuid, k in p.execute(f"""SELECT a.ZUUID, k.ZTITLE FROM {kt} j JOIN ZKEYWORD k ON k.Z_PK=j.{kcols[1]}
+                JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.Z_PK=j.{kcols[0]} JOIN ZASSET a ON a.Z_PK=aa.ZASSET"""):
+            if k != "Photo Stream": kw.setdefault(uuid, []).append(k)
+        member = {}                                     # asset pk → every album path it is in
+        for apk, bpk in p.execute(f"SELECT {acol},{bcol} FROM {jt}"):
+            if bpk not in regular: continue
+            pa = path(bpk)
+            if pa and pa.startswith(roots): member.setdefault(apk, set()).add(pa)
+        pref = tuple(settings()["photos"]["primary_album_prefixes"])   # albums under these folders win for display
+        primary = lambda s: sorted(s, key=lambda x: (not (pref and x.startswith(pref)), x.lower()))[0]
+        assets = {k: primary(v) for k, v in member.items()}
+        c = db(); n = 0
+        c.execute("DELETE FROM photo_albums")              # rebuilt from scratch each sync (albums get renamed / emptied)
+        for r in p.execute("SELECT Z_PK,ZUUID,ZDATECREATED,ZFILENAME,ZDIRECTORY,ZKIND,ZFAVORITE FROM ZASSET WHERE ZTRASHEDSTATE=0"):
+            pk, uuid, created, fn, d, kind, fav = r
+            if pk not in assets and uuid not in kw: continue
+            taken = (APPLE_EPOCH + dt.timedelta(seconds=created)).isoformat(timespec="seconds") if created else None
+            c.execute("""INSERT INTO photos(uuid,album,taken,filename,kind,keywords,original_rel,favorite) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(uuid) DO UPDATE SET album=excluded.album,keywords=excluded.keywords,favorite=excluded.favorite""",
+                      (uuid, assets.get(pk), taken, fn, "video" if kind == 1 else "photo", ",".join(kw.get(uuid, [])) or None,
+                       f"originals/{d}/{fn}" if d else None, fav)); n += 1
+            for pa in member.get(pk, ()): c.execute("INSERT OR IGNORE INTO photo_albums VALUES(?,?)", (uuid, pa))
+        c.execute("UPDATE photos SET album=NULL WHERE album IS NOT NULL AND uuid NOT IN (SELECT uuid FROM photo_albums)")
+        c.commit()
+        print(f"indexed {n} assets in {c.execute('SELECT count(DISTINCT album) FROM photo_albums').fetchone()[0]} albums")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)   # never leave a copy of the Photos database behind
 
 def thumb_path(lib, uuid, orig_rel):
     for pat in (f"resources/derivatives/{uuid[0]}/{uuid}_1_105_c.jpeg", f"resources/derivatives/{uuid[0]}/{uuid}_1_1*.jpeg",
@@ -1015,6 +1135,8 @@ def main():
     p = sp.add_parser("backup", help="dump + commit to the database git repo"); p.add_argument("-m", "--message")
     p = sp.add_parser("restore", help="build a new .db from a dump (live db untouched)"); p.add_argument("file"); p.add_argument("--out")
     sp.add_parser("export"); sp.add_parser("check")
-    a = ap.parse_args(); globals()["cmd_" + a.cmd.replace("-", "_")](a)
+    a = ap.parse_args()
+    try: globals()["cmd_" + a.cmd.replace("-", "_")](a)
+    except (DomainError, SchemaTooNew) as e: sys.exit(str(e))
 
 if __name__ == "__main__": main()

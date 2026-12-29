@@ -40,7 +40,7 @@ def update(c, table, rid, data, key="id"):
     for k, v in data.items():
         if k not in valid or k in (key, "created_at", "updated_at"): raise HTTPError(400, f"bad field {k}")
         if isinstance(v, str) and v.strip() == "": v = None
-        if k == "attrs" and isinstance(v, dict): v = json.dumps({a: b for a, b in v.items() if b not in (None, "")}, ensure_ascii=False) if v else None
+        if k == "attrs": v = W.check_attrs(v)
         if isinstance(v, bool): v = int(v)
         sets[k] = v
     if "updated_at" in valid: sets["updated_at"] = now()
@@ -103,7 +103,8 @@ def req_view(c, q_):
 def item_get(c, q, b, iid):
     r = one(c, "SELECT * FROM items WHERE id=?", (iid,))
     if not r: raise HTTPError(404, "no such item")
-    r["attrs"] = json.loads(r["attrs"]) if r["attrs"] else {}
+    try: r["attrs"] = json.loads(r["attrs"]) if r["attrs"] else {}
+    except ValueError: r["attrs"] = {"(unreadable)": r["attrs"]}
     r["missing"] = c.execute("SELECT missing FROM item_gaps WHERE id=?", (iid,)).fetchone()[0]
     r["history"] = rows(c, "SELECT * FROM item_events WHERE item_id=? ORDER BY coalesce(date,''), id", (iid,))
     r["outfits"] = [{"id": u["outfit_id"], "name": u["outfit_name"], "status": u["outfit_status"], "slot": u["slot"], "use": u["use"],
@@ -131,12 +132,9 @@ def items_create(c, q, b):
     return made
 
 def item_patch(c, q, b, iid):
-    if b.get("part_of"):
-        if b["part_of"] == iid or iid in W.item_ancestors(c, b["part_of"]): raise HTTPError(400, "an item can't be a part of itself or of one of its own parts")
-        if not c.execute("SELECT 1 FROM items WHERE id=?", (b["part_of"],)).fetchone(): raise HTTPError(404, "no such item " + b["part_of"])
-    if "group_id" in b:
-        if b["group_id"] and not c.execute("SELECT 1 FROM item_groups WHERE id=?", (b["group_id"],)).fetchone(): raise HTTPError(404, "no such group " + b["group_id"])
-        c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=? AND id IS NOT ?", (iid, b["group_id"] or None))
+    b = dict(b)
+    if "part_of" in b: W.set_part_of(c, iid, b.pop("part_of"))
+    if "group_id" in b: W.set_group(c, iid, b.pop("group_id"))
     update(c, "items", iid, b); return item_get(c, q, {}, iid)
 
 def item_require(c, q, b, iid):
@@ -150,17 +148,7 @@ def item_unrequire(c, q, b, iid, ref):
     c.execute("DELETE FROM item_requires WHERE item_id=? AND requires=?", (iid, ref)); return item_get(c, q, {}, iid)
 
 def item_delete(c, q, b, iid):
-    r = one(c, "SELECT name FROM items WHERE id=?", (iid,))
-    if not r: raise HTTPError(404, "no such item")
-    c.execute("UPDATE outfit_slots SET want=coalesce(want, ?), item_id=NULL WHERE item_id=?", (f"(deleted {iid}) {r['name']}", iid))
-    c.execute("UPDATE items SET part_of=NULL WHERE part_of=?", (iid,))
-    c.execute("UPDATE item_groups SET default_item=NULL WHERE default_item=?", (iid,))
-    c.execute("DELETE FROM item_requires WHERE item_id=? OR requires=?", (iid, iid))
-    for col in ("alternates", "with_parts"):
-        for sid, v in c.execute(f"SELECT id, {col} FROM outfit_slots WHERE ','||coalesce({col},'')||',' LIKE ?", (f"%,{iid},%",)).fetchall():
-            c.execute(f"UPDATE outfit_slots SET {col}=? WHERE id=?", (",".join(x for x in v.split(",") if x and x != iid) or None, sid))
-    for t, col in (("photo_links", "target_id"), ("item_events", "item_id")): c.execute(f"DELETE FROM {t} WHERE {col}=?", (iid,))
-    c.execute("DELETE FROM items WHERE id=?", (iid,)); return {"deleted": iid}
+    W.delete_item(c, iid); return {"deleted": iid}
 
 def item_merge(c, q, b, iid):
     try: res = W.merge_items(c, iid, b.get("source") or "")
@@ -168,19 +156,8 @@ def item_merge(c, q, b, iid):
     return {**res, "item": item_get(c, q, {}, iid)}
 
 def item_event(c, q, b, iid):
-    kind = b.get("kind")
-    if not kind: raise HTTPError(400, "kind required")
-    if kind == "worn":
-        if not W.log_worn(c, iid, b.get("date") or dt.date.today().isoformat(), b.get("event_id"), b.get("detail") or None):
-            raise HTTPError(409, "already logged as worn on that date" + (" at that event" if b.get("event_id") else ""))
-        return item_get(c, q, {}, iid)
-    c.execute("INSERT INTO item_events(item_id,date,kind,detail,event_id) VALUES(?,?,?,?,?)",
-              (iid, b.get("date") or dt.date.today().isoformat(), kind, b.get("detail") or None, b.get("event_id") or None))
-    if kind in ("sold", "gifted", "retired", "lost", "lent"): c.execute("UPDATE items SET status=? WHERE id=?", (kind, iid))
-    if kind in ("sold", "gifted"): c.execute("UPDATE items SET condition='passed on' WHERE id=?", (iid,))
-    if kind == "retired": c.execute("UPDATE items SET condition='retired' WHERE id=?", (iid,))
-    if kind in ("returned", "received", "acquired"): c.execute("UPDATE items SET status='owned' WHERE id=?", (iid,))
-    if kind in ("damaged", "repaired"): c.execute("UPDATE items SET condition=? WHERE id=?", (kind, iid))
+    try: W.log_event(c, iid, b.get("kind"), b.get("date"), b.get("detail"), b.get("event_id"))
+    except W.DomainError as e: raise HTTPError(409 if str(e).startswith("already") else 400, str(e))
     return item_get(c, q, {}, iid)
 
 def item_event_delete(c, q, b, eid): c.execute("DELETE FROM item_events WHERE id=?", (eid,)); return {"ok": 1}
@@ -197,20 +174,23 @@ def group_get(c, q, b, gid):
     for m in g["members"]: m["hero"] = hero(c, "item", m["id"])
     g["pick"] = W.group_pick(c, gid)
     g["hero"] = hero(c, "item", g["pick"]) if g["pick"] else None
-    g["outfits"] = rows(c, """SELECT DISTINCT s.outfit_id id, o.name, o.status, s.slot FROM outfit_slots s JOIN outfits o ON o.id=s.outfit_id
-                              WHERE s.group_id=? ORDER BY CAST(substr(s.outfit_id,2) AS INT)""", (gid,))
+    g["outfits"] = [{"id": o["id"], "name": o["name"], "status": o["status"], "slot": sl["slot"]}
+                    for o in rows(c, "SELECT id, name, status FROM outfits ORDER BY CAST(substr(id,2) AS INT)")
+                    for sl in W.live_slots(c, o["id"]) if sl.get("group_id") == gid and not sl.get("item_id")]
     return g
 def groups_create(c, q, b):
     name = (b.get("name") or "").strip()
     if not name: raise HTTPError(400, "name required")
     gid = W.next_id(c, "item_groups"); c.execute("INSERT INTO item_groups(id,name,notes) VALUES(?,?,?)", (gid, name, b.get("notes")))
-    for i in b.get("members") or []: c.execute("UPDATE items SET group_id=?, updated_at=? WHERE id=?", (gid, now(), i))
-    if b.get("default_item"): c.execute("UPDATE item_groups SET default_item=? WHERE id=?", (b["default_item"], gid))
+    for i in b.get("members") or []: W.set_group(c, i, gid)
+    if b.get("default_item"): W.set_group_default(c, gid, b["default_item"])
     return group_get(c, q, {}, gid)
+
 def group_patch(c, q, b, gid):
-    d = b.get("default_item")
-    if d and (one(c, "SELECT group_id FROM items WHERE id=?", (d,)) or {}).get("group_id") != gid: raise HTTPError(400, f"{d} isn't in this group")
+    b = dict(b)
+    if "default_item" in b: W.set_group_default(c, gid, b.pop("default_item"))
     update(c, "item_groups", gid, b); return group_get(c, q, {}, gid)
+
 def group_delete(c, q, b, gid):
     """Delete a group. Its members stay (just ungrouped); outfit slots that named the group get its usual pick, or become gaps."""
     g = one(c, "SELECT * FROM item_groups WHERE id=?", (gid,))
@@ -279,24 +259,16 @@ def outfit_get(c, q, b, oid):
     r["hero"] = hero(c, "outfit", oid); return r
 
 def outfits_create(c, q, b):
-    i = W.next_id(c, "outfits"); c.execute("INSERT INTO outfits(id,name,status) VALUES(?,?,?)", (i, b.get("name") or "New outfit", b.get("status") or "concept"))
-    return {"id": i}
+    return {"id": W.create_outfit(c, b.get("name"), b.get("status"))}
+
 def outfit_patch(c, q, b, oid):
-    if b.get("variant_of"):
-        if b["variant_of"] == oid or oid in W.outfit_ancestors(c, b["variant_of"]): raise HTTPError(400, "an outfit can't be a variant of itself or of its own variants")
-        if not c.execute("SELECT 1 FROM outfits WHERE id=?", (b["variant_of"],)).fetchone(): raise HTTPError(404, "no such outfit")
-        W.detach_variant(c, oid)                       # start from what it looks like now
-        W.attach_variant(c, oid, b.pop("variant_of"))  # then keep only its differences from the new base
-    elif "variant_of" in b and not b["variant_of"]:    # leaving a family: keep what it looked like
-        W.detach_variant(c, oid); b.pop("variant_of")
+    b = dict(b)
+    if "variant_of" in b: W.set_variant_of(c, oid, b.pop("variant_of") or None)
     update(c, "outfits", oid, b); return outfit_get(c, q, {}, oid)
+
 def outfit_variant(c, q, b, oid):
-    base = one(c, "SELECT * FROM outfits WHERE id=?", (oid,))
-    if not base: raise HTTPError(404, "no such outfit")
-    i = W.next_id(c, "outfits")
-    c.execute("INSERT INTO outfits(id,name,status,variant_of,character,tags,fit_config) VALUES(?,?,?,?,?,?,?)",
-              (i, b.get("name") or base["name"] + " — variant", b.get("status") or "concept", oid, base["character"], base["tags"], base["fit_config"]))
-    return {"id": i}
+    return {"id": W.create_variant(c, oid, b.get("name"), b.get("status"))}
+
 def outfit_detach(c, q, b, oid): W.detach_variant(c, oid); return outfit_get(c, q, {}, oid)
 def outfit_delete(c, q, b, oid):
     parent = c.execute("SELECT variant_of FROM outfits WHERE id=?", (oid,)).fetchone()
@@ -306,13 +278,8 @@ def outfit_delete(c, q, b, oid):
     name = (one(c, "SELECT name FROM outfits WHERE id=?", (oid,)) or {}).get("name") or ""
     c.execute("UPDATE wears SET lost_outfit=?, outfit_id=NULL WHERE outfit_id=?", (f"{oid} {name}".strip(), oid))
     c.execute("DELETE FROM outfits WHERE id=?", (oid,)); return {"deleted": oid}
-def as_slot_fill(b):
-    """The pickers return W… or G…: a G… in item_id means 'any of that group'."""
-    if str(b.get("item_id") or "").upper().startswith("G"): b = {**b, "group_id": b["item_id"].upper(), "item_id": None}
-    if b.get("slot"): b = {**b, "slot": W.norm_slot(b["slot"])}
-    return b
 def slot_create(c, q, b, oid):
-    b = as_slot_fill(b)
+    base_ref = b.get("base_slot_id"); b = {**W.slot_values({k: v for k, v in b.items() if k not in ("base_slot_id", "removed")}), "base_slot_id": base_ref, "removed": b.get("removed")}
     if not b.get("slot"): raise HTTPError(400, "slot required")
     if b.get("base_slot_id"):   # an override in a variant: replace (item_id/want) or drop (removed=1) one of the base's pieces
         base = (one(c, "SELECT variant_of FROM outfits WHERE id=?", (oid,)) or {}).get("variant_of") or ""
@@ -326,11 +293,8 @@ def slot_create(c, q, b, oid):
                                 "group_id": None if b.get("item_id") else b.get("group_id"), "pinned": 1 if b.get("pinned") else 0})
     return outfit_get(c, q, {}, oid)
 def slot_patch(c, q, b, sid):
-    b = as_slot_fill(b)
-    if b.get("group_id"): b = {**b, "item_id": None, "with_parts": None, "pinned": 0}   # a group slot names no specific piece
-    elif b.get("item_id"): b = {**b, "group_id": None}
-    update(c, "outfit_slots", int(sid), b); oid = c.execute("SELECT outfit_id FROM outfit_slots WHERE id=?", (sid,)).fetchone()[0]
-    return outfit_get(c, q, {}, oid)
+    return outfit_get(c, q, {}, W.update_slot(c, int(sid), b))
+
 def slot_delete(c, q, b, sid):
     try: oid = W.delete_slot(c, int(sid))
     except ValueError: raise HTTPError(404, "no such slot")
@@ -630,9 +594,11 @@ def lib():
 def image_path(uuid, full=False):
     if not re.fullmatch(r"[0-9A-Fa-f-]{36}", uuid): return None
     c = W.db(); r = c.execute("SELECT original_rel FROM photos WHERE uuid=?", (uuid,)).fetchone(); c.close()
-    orig = os.path.join(lib(), r[0]) if r and r[0] else None
+    try: L = lib()
+    except W.DomainError: return None                       # no Photos library on this machine: no thumbnails
+    orig = os.path.join(L, r[0]) if r and r[0] else None
     if not full:
-        tp = W.thumb_path(lib(), uuid, r[0] if r else None)
+        tp = W.thumb_path(L, uuid, r[0] if r else None)
         if tp: return tp
     if orig and os.path.exists(orig):
         if orig.lower().endswith((".jpg", ".jpeg", ".png")): return orig
@@ -675,14 +641,18 @@ class H(BaseHTTPRequestHandler):
         for meth, pat, fn in ROUTES:
             mm = re.fullmatch(pat, path)
             if meth == method and mm:
-                body = {}
-                n = int(self.headers.get("Content-Length") or 0)
-                if n: body = json.loads(self.rfile.read(n) or b"{}")
-                c = W.db()
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                    if not isinstance(body, dict): raise ValueError("body must be a JSON object")
+                except ValueError as e: return self.send(400, {"error": f"bad request body: {e}"})
+                try: c = W.db()
+                except Exception as e: return self.send(500, {"error": str(e)})
                 try:
                     res = fn(c, q, body, *mm.groups()); c.commit(); return self.send(200, res)
                 except HTTPError as e: c.rollback(); return self.send(e.code, {"error": str(e)})
-                except Exception as e: c.rollback(); return self.send(500, {"error": f"{type(e).__name__}: {e}"})
+                except W.DomainError as e: c.rollback(); return self.send(400, {"error": str(e)})
+                except (Exception, SystemExit) as e: c.rollback(); return self.send(500, {"error": f"{type(e).__name__}: {e}"})
                 finally: c.close()
         self.send(404, {"error": "no route"})
     def do_GET(self): self.route("GET")
@@ -706,7 +676,8 @@ if __name__ == "__main__":
         print(f"Wardrobe already running → {running}")
         if "--no-browser" not in sys.argv: webbrowser.open(running)
         sys.exit(0)
-    W.db().close()                      # create / check / upgrade the catalog before serving (exits if it's newer than this app)
+    try: W.db().close()                 # create / check / upgrade the catalog before serving
+    except W.SchemaTooNew as e: sys.exit(str(e))
     srv = None
     for pt in range(PORT, PORT + 10):   # skip ports other apps already use
         try: srv = ThreadingHTTPServer(("127.0.0.1", pt), H); break
@@ -724,7 +695,8 @@ if __name__ == "__main__":
     except Exception as e: print(f"  (snapshot skipped: {e})", file=sys.stderr)
     try:
         os.listdir(os.path.join(lib(), "database"))
-    except (PermissionError, OSError, SystemExit) as e:
+    except W.DomainError as e: print(f"⚠ {e} — thumbnails and Photos sync are off.", file=sys.stderr)
+    except OSError:
         print("⚠ Can't read the Photos library — thumbnails and Photos sync won't work.\n"
               "  Give the app running this (Terminal) Full Disk Access: System Settings → Privacy & Security → Full Disk Access.", file=sys.stderr)
     if "--no-browser" not in sys.argv:
