@@ -815,8 +815,8 @@ function wearsSection(wears, base, reload, slots = []) {
     h("div", { class: "row", style: "flex-wrap:wrap" }, outfitSel, base.outfit_id ? ev : null, date, h("span", { class: "grow" }),
       h("button", { class: "sm pri", onclick: async () => {
         const choose = Object.fromEntries(choosers.filter(([, sel]) => sel.value).map(([s, sel]) => [String(s.id), sel.value]));
-        await api("POST", "/api/wears", { outfit_id: base.outfit_id || outfitSel.value, event_id: base.event_id || ev.value, date: date.value, worked: worked.value, failed: failed.value, choose });
-        toast("logged — each piece gets a 'worn' entry"); reload(); } }, "Log wear"),
+        const res = await api("POST", "/api/wears", { outfit_id: base.outfit_id || outfitSel.value, event_id: base.event_id || ev.value, date: date.value, worked: worked.value, failed: failed.value, choose });
+        toast(res.already?.length ? `logged — ${res.logged.length} piece(s) marked worn; ${res.already.length} already had a wear that day (${res.already.join(", ")})` : "logged — each piece gets a 'worn' entry"); reload(); } }, "Log wear"),
       h("div", { style: "flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap" },
         h("div", { style: "flex:1 1 220px;display:flex" }, worked), h("div", { style: "flex:1 1 220px;display:flex" }, failed)),
       choosers.length ? h("div", { class: "small muted", style: "flex-basis:100%", title: "Optional: which piece of each interchangeable group you wore" }, "Which piece (optional): ", choosers.map(([, sel]) => sel)) : null)));

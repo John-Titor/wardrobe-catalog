@@ -170,6 +170,10 @@ def item_merge(c, q, b, iid):
 def item_event(c, q, b, iid):
     kind = b.get("kind")
     if not kind: raise HTTPError(400, "kind required")
+    if kind == "worn":
+        if not W.log_worn(c, iid, b.get("date") or dt.date.today().isoformat(), b.get("event_id"), b.get("detail") or None):
+            raise HTTPError(409, "already logged as worn on that date" + (" at that event" if b.get("event_id") else ""))
+        return item_get(c, q, {}, iid)
     c.execute("INSERT INTO item_events(item_id,date,kind,detail,event_id) VALUES(?,?,?,?,?)",
               (iid, b.get("date") or dt.date.today().isoformat(), kind, b.get("detail") or None, b.get("event_id") or None))
     if kind in ("sold", "gifted", "retired", "lost", "lent"): c.execute("UPDATE items SET status=? WHERE id=?", (kind, iid))
@@ -334,10 +338,11 @@ def wear_create(c, q, b):
     d = b.get("date") or dt.date.today().isoformat()
     c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
               (oid, b.get("event_id") or None, d, items, b.get("worked"), b.get("failed"), b.get("notes")))
+    added, skipped = [], []
     if b.get("log_items", True):
         for it in (items or "").split(","):
-            if it.startswith("W"): c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (it, d, b.get("event_id") or None, oid))
-    return {"ok": 1}
+            if it.startswith("W"): (added if W.log_worn(c, it, d, b.get("event_id"), oid) else skipped).append(it)
+    return {"ok": 1, "logged": added, "already": skipped}
 def wear_patch(c, q, b, wid): update(c, "wears", int(wid), b); return {"ok": 1}
 def wear_delete(c, q, b, wid): c.execute("DELETE FROM wears WHERE id=?", (wid,)); return {"ok": 1}
 

@@ -740,6 +740,13 @@ def wear_items(c, oid, choose=None):
             out.append(choose.get(q["ref"]) or q["ref"])     # a group requirement stays "one of these" unless chosen
     return ",".join(dict.fromkeys(x for x in out if x))
 
+def log_worn(c, item, date, event_id=None, detail=None):
+    """Add a 'worn' history entry unless the piece already has one for this date and event (e.g. a wear re-logged after an
+    outfit was rebuilt as a variant). Returns True if one was added."""
+    if c.execute("SELECT 1 FROM item_events WHERE item_id=? AND kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')",
+                 (item, date, event_id or None)).fetchone(): return False
+    c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (item, date, event_id or None, detail)); return True
+
 def cmd_wear(a):
     c = db(); items = a.items
     if not items and a.outfit:
@@ -748,7 +755,7 @@ def cmd_wear(a):
     c.execute("INSERT INTO wears(outfit_id,event_id,date,items,worked,failed,notes) VALUES(?,?,?,?,?,?,?)",
               (a.outfit, a.event, d, items, a.worked, a.failed, a.notes))
     for it in (items or "").split(","):
-        if it.startswith("W"): c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail) VALUES(?,?,'worn',?,?)", (it, d, a.event, a.outfit))
+        if it.startswith("W") and not log_worn(c, it, d, a.event, a.outfit): print(f"{it}: already logged as worn {d}" + (f" at {a.event}" if a.event else ""), file=sys.stderr)
     c.commit(); print("ok")
 
 def cmd_link(a):
