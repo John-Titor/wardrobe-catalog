@@ -1127,7 +1127,9 @@ async function viewIssues() {
 async function viewMakers() {
   const [ms, cats, gs] = await Promise.all([api("GET", "/api/makers"), api("GET", "/api/categories"), api("GET", "/api/groups")]);
   const regroup = async () => { await loadMeta(); viewMakers(); };
-  const grpTable = h("table", { style: "width:100%" },     // as wide as the page (like Makers): the pieces column gets the room h("tr", {}, ["id", "name", "default", "outfits", ""].map(t => h("th", {}, t))),
+  // as wide as the page (like Makers); each group's pieces get a full-width line under its row
+  const grpTable = h("table", { style: "width:100%" }, h("tr", { style: "border-bottom:none" }, ["id", "name", "default", "outfits", ""].map(t => h("th", {}, t))),
+    h("tr", {}, h("th", {}), h("th", { colspan: "4", style: "padding-top:0" }, "pieces")),     // the full-width line under each group
     gs.map(g => [h("tr", { style: "border-bottom:none" }, h("td", { class: "id" }, g.id),
       h("td", { style: "min-width:22ch" }, h("input", { value: g.name, title: g.name, style: `width:${Math.min(42, Math.max(22, g.name.length + 3))}ch`,   // fit the name
         oninput: e => { e.target.style.width = Math.min(42, Math.max(22, e.target.value.length + 3)) + "ch"; },
