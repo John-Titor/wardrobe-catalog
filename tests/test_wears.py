@@ -67,3 +67,44 @@ class WearTest(CatalogTest):
         S.item_require(self.c, {}, {"ref": pads}, self.suit)
         r, _ = self.wear(self.a)
         self.assertIn(pads, r["logged"])
+
+
+class WearPieceTest(CatalogTest):
+    """Recording which piece of a group was worn, after the wear was logged."""
+    def setUp(self):
+        super().setUp()
+        self.s1, self.s2, self.forms, self.pads, self.hood = self.items("suit 1", "suit 2", "breast forms", "hip pads", "hood")
+        self.g = S.groups_create(self.c, {}, {"name": "suits", "members": [self.s1, self.s2]})["id"]
+        S.item_require(self.c, {}, {"ref": self.forms}, self.s1)          # suit 1 needs forms; suit 2 needs pads
+        S.item_require(self.c, {}, {"ref": self.pads}, self.s2)
+        self.ev = S.events_create(self.c, {}, {"name": "Club"})["id"]
+        self.o = self.outfit("Night"); self.slot(self.o, "base", group_id=self.g); self.slot(self.o, "head", self.hood)
+        S.wear_create(self.c, {}, {"outfit_id": self.o, "event_id": self.ev, "date": "2027-03-01"})
+        self.w = self.c.execute("SELECT max(id) FROM wears").fetchone()[0]
+
+    def items_of(self): return set(self.c.execute("SELECT items FROM wears WHERE id=?", (self.w,)).fetchone()[0].split(","))
+    def worn(self): return {r[0] for r in self.c.execute("SELECT item_id FROM item_events WHERE kind='worn'")}
+
+    def test_choose_then_change_then_unrecord(self):
+        # logged as "one of the suits": includes what the group's usual pick (suit 1) requires
+        self.assertEqual(self.items_of(), {self.g, self.forms, self.hood})
+        S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": self.s1}, self.w)
+        self.assertEqual(self.items_of(), {self.s1, self.forms, self.hood})
+        self.assertEqual(self.worn(), {self.s1, self.forms, self.hood})
+        S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": self.s2}, self.w)     # it was actually suit 2
+        self.assertEqual(self.items_of(), {self.s2, self.pads, self.hood})
+        self.assertEqual(self.worn(), {self.s2, self.pads, self.hood})
+        S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": None}, self.w)        # don't remember after all: back to the usual pick's needs
+        self.assertEqual(self.items_of(), {self.g, self.forms, self.hood})
+        self.assertEqual(self.worn(), {self.forms, self.hood})
+        self.assertEqual({r[0] for r in self.c.execute("SELECT DISTINCT wear_id FROM item_events WHERE kind='worn'")}, {self.w})
+
+    def test_entry_another_wear_relies_on_is_kept(self):
+        o2 = self.outfit("Other"); self.slot(o2, "base", self.s1)                       # suit 1 also worn in another look that night
+        S.wear_create(self.c, {}, {"outfit_id": o2, "event_id": self.ev, "date": "2027-03-01"})
+        S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": self.s1}, self.w)
+        S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": self.s2}, self.w)
+        self.assertIn(self.s1, self.worn())
+
+    def test_only_group_members(self):
+        with self.assertRaises(W.DomainError): S.wear_piece(self.c, {}, {"group_id": self.g, "item_id": self.hood}, self.w)

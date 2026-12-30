@@ -1002,16 +1002,18 @@ def log_worn(c, item, date, event_id=None, detail=None, wear_id=None):
                  (item, date, event_id or None)).fetchone(): return False
     c.execute("INSERT INTO item_events(item_id,date,kind,event_id,detail,wear_id) VALUES(?,?,'worn',?,?,?)", (item, date, event_id or None, detail, wear_id)); return True
 
-def release_worn(c, wear, delete=False):
-    """A wear is going away: its 'worn' entries pass to another remaining wear that lists the same piece on the same date and
-    event; otherwise they're deleted (delete=True) or kept as plain history (delete=False). Returns how many were deleted."""
+def release_worn(c, wear, delete=False, only=None):
+    """A wear is going away (or, with `only`, no longer includes those pieces): its 'worn' entries pass to another remaining wear
+    that lists the same piece on the same date and event; otherwise they're deleted (delete=True) or kept as plain history
+    (delete=False). Returns how many were deleted."""
     n = 0
     legacy = {wear["outfit_id"], (wear.get("lost_outfit") or "").split(" ")[0]} - {None, ""}
     rows = c.execute("""SELECT id, item_id, wear_id FROM item_events WHERE kind='worn' AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')
                         AND (wear_id=? OR (wear_id IS NULL AND detail IN (%s)))""" % ",".join("?" * len(legacy) or ["NULL"]),
                      (wear["date"], wear["event_id"], wear["id"], *legacy)).fetchall()
-    listed = set((wear["items"] or "").split(","))
+    listed = set((wear["items"] or "").split(",")) | set(only or ())
     for eid, item, wid in rows:
+        if only is not None and item not in only: continue
         if wid is None and item not in listed: continue
         other = c.execute("""SELECT id FROM wears WHERE id<>? AND coalesce(date,'')=coalesce(?,'') AND coalesce(event_id,'')=coalesce(?,'')
                              AND ','||coalesce(items,'')||',' LIKE ? ORDER BY id LIMIT 1""", (wear["id"], wear["date"], wear["event_id"], f"%,{item},%")).fetchone()
@@ -1019,6 +1021,34 @@ def release_worn(c, wear, delete=False):
         elif delete: c.execute("DELETE FROM item_events WHERE id=?", (eid,)); n += 1
         else: c.execute("UPDATE item_events SET wear_id=NULL WHERE id=?", (eid,))
     return n
+
+def set_wear_piece(c, wid, gid, item=None):
+    """Record (or change, or un-record with item=None) which piece of group `gid` a logged wear used. The wear's item list
+    swaps the group id / previous piece for the new one, requirements follow the piece (added, or dropped if nothing else in
+    the wear needs them), and 'worn' history moves with it (an entry another wear that day relies on is kept)."""
+    w = c.execute("SELECT * FROM wears WHERE id=?", (wid,)).fetchone()
+    if not w: raise DomainError("no such wear")
+    w = dict(w); members = set(member_ids(c, gid))
+    if not _exists(c, "item_groups", gid): raise DomainError("no such group " + str(gid))
+    if item and item not in members: raise DomainError(f"{item} isn't in {gid}")
+    toks = [t for t in (w["items"] or "").split(",") if t]
+    idx = next((i for i, t in enumerate(toks) if t == gid or t in members), None)
+    old, new = (toks[idx] if idx is not None else None), (item or gid)
+    if old == new: return toks
+    reqs = lambda p: {q["ref"] for q in expand_requires(c, p)} if p else set()
+    old_r = reqs(old if old and old.startswith("W") else group_pick(c, gid)); new_r = reqs(item or group_pick(c, gid))
+    if idx is None: toks.append(new)
+    else: toks[idx] = new
+    keep = set().union(*[reqs(t) for t in toks if t.startswith("W") and t not in old_r and t != new]) if toks else set()
+    drop = (old_r - new_r - keep) | ({old} if old and old.startswith("W") else set())
+    drop.discard(new)
+    toks = [t for t in toks if t not in drop] + sorted(new_r - set(toks))
+    added = [t for t in [item, *sorted(new_r)] if t and t.startswith("W") and t not in drop and not (t in (w["items"] or "").split(","))]
+    c.execute("UPDATE wears SET items=? WHERE id=?", (",".join(dict.fromkeys(toks)) or None, wid))
+    gone_ = [t for t in drop if t.startswith("W")]
+    if gone_: release_worn(c, {**w, "items": ",".join(toks)}, delete=True, only=gone_)
+    for t in added: log_worn(c, t, w["date"], w["event_id"], w["outfit_id"], wid)
+    return toks
 
 def cmd_wear(a):
     c = db(); items = a.items

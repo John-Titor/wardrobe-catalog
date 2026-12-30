@@ -95,6 +95,10 @@ both. Library code never calls `sys.exit` (only `main()` does); a catalog newer 
 - **wears** — what was actually worn where, and what worked / failed. This is the memory of "what works"; weight it heavily when suggesting.
   A wear needn't have an outfit (ad-hoc pieces). When its outfit is deleted, `lost_outfit` (v8) remembers it and Issues offers
   re-attach / delete (`orphan-wear`).
+  Which piece of a group was worn can be recorded at logging time or **afterwards** (`set_wear_piece()`; API
+  `PATCH /api/wears/<id>/piece {group_id, item_id|null}`; a chooser per group slot on each wear in the outfit's Worn list). The
+  wear's item list swaps the group id / previous piece for the new one; requirements follow the piece; 'worn' history moves with it.
+  A wear logged as "one of the group" includes what the group's usual pick requires.
 - **Outfit variants** (schema v3) — `outfits.variant_of` points at a base outfit. A variant inherits the base's pieces live; its own `outfit_slots` rows are either
   additions, overrides (`base_slot_id` = the base row replaced) or removals (`base_slot_id` + `removed=1`). Always read pieces through `effective_slots()` /
   `live_slots()` and usage through `outfit_uses()` in wardrobe.py — raw `outfit_slots` queries miss inherited pieces. Variants can nest; `detach_variant()`

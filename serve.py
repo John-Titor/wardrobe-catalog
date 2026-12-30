@@ -315,6 +315,10 @@ def wear_create(c, q, b):
         for it in (items or "").split(","):
             if it.startswith("W"): (added if W.log_worn(c, it, d, b.get("event_id"), oid, wid) else skipped).append(it)
     return {"ok": 1, "logged": added, "already": skipped}
+def wear_piece(c, q, b, wid):
+    """{group_id, item_id|null}: which piece of that group this wear used (null = not recorded)."""
+    toks = W.set_wear_piece(c, int(wid), (b.get("group_id") or "").upper(), (b.get("item_id") or "").upper() or None)
+    return {"ok": 1, "items": ",".join(toks)}
 def wear_patch(c, q, b, wid):
     if b.get("outfit_id"): b = {**b, "lost_outfit": None}          # re-attached
     update(c, "wears", int(wid), b); return {"ok": 1}
@@ -579,7 +583,7 @@ ROUTES = [
     ("GET", r"/api/outfits", outfits_list), ("POST", r"/api/outfits", outfits_create),
     ("GET", r"/api/outfits/(O\d+)", outfit_get), ("PATCH", r"/api/outfits/(O\d+)", outfit_patch), ("DELETE", r"/api/outfits/(O\d+)", outfit_delete),
     ("POST", r"/api/outfits/(O\d+)/slots", slot_create), ("POST", r"/api/outfits/(O\d+)/variant", outfit_variant), ("POST", r"/api/outfits/(O\d+)/detach", outfit_detach), ("PATCH", r"/api/slots/(\d+)", slot_patch), ("DELETE", r"/api/slots/(\d+)", slot_delete),
-    ("POST", r"/api/wears", wear_create), ("PATCH", r"/api/wears/(\d+)", wear_patch), ("DELETE", r"/api/wears/(\d+)", wear_delete),
+    ("POST", r"/api/wears", wear_create), ("PATCH", r"/api/wears/(\d+)", wear_patch), ("PATCH", r"/api/wears/(\d+)/piece", wear_piece), ("DELETE", r"/api/wears/(\d+)", wear_delete),
     ("GET", r"/api/events", events_list), ("POST", r"/api/events", events_create),
     ("GET", r"/api/album-sources", album_sources), ("POST", r"/api/events/from-album", event_from_album),
     ("GET", r"/api/events/(E\d+)", event_get), ("PATCH", r"/api/events/(E\d+)", event_patch), ("DELETE", r"/api/events/(E\d+)", event_delete),

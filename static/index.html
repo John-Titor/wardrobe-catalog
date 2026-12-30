@@ -824,7 +824,12 @@ function wearsSection(wears, base, reload, slots = []) {
     h("span", { class: "id", style: "width:70px" }, fmtDate(w.date)),
     h("div", { class: "grow" }, h("div", {}, w.outfit_name ? h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + w.outfit_id; } }, w.outfit_name) : null,
       w.event_name ? h("a", { class: "lk", onclick: () => { location.hash = "events:" + w.event_id; } }, (w.outfit_name ? " @ " : "") + w.event_name) : null),
-      wornNames(w) ? h("div", { class: "muted small" }, "wore ", wornNames(w)) : null,
+      gslots.length ? h("div", { class: "small", style: "display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:2px 0" }, h("span", { class: "muted" }, "wore"),
+        gslots.map(s => { const toks = (w.items || "").split(","), cur = toks.find(t => s.group.members.some(m => m.id === t)) || "";
+          return select(s.group.members.filter(m => m.available || m.id === cur).map(m => [m.id, m.id + " " + m.name]), cur, async e => {
+            await api("PATCH", `/api/wears/${w.id}/piece`, { group_id: s.group.id, item_id: e.target.value || null });
+            toast(e.target.value ? `recorded ${e.target.value} for ${s.slot}` : `${s.slot}: back to "one of ${s.group.name}"`); reload(); }, `${s.slot}: one of ${s.group.name} (not recorded)`); }))
+        : wornNames(w) ? h("div", { class: "muted small" }, "wore ", wornNames(w)) : null,
       h("input", { placeholder: "worked", value: w.worked || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { worked: e.target.value }).then(() => toast("saved")) }),
       h("input", { placeholder: "failed", value: w.failed || "", onchange: e => api("PATCH", "/api/wears/" + w.id, { failed: e.target.value }).then(() => toast("saved")) })),
     h("button", { class: "sm", onclick: async () => { if (confirm("Delete this wear record?")) { await api("DELETE", "/api/wears/" + w.id); reload(); } } }, "✕"))),
