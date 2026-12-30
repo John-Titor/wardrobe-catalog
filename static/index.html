@@ -1127,28 +1127,25 @@ async function viewIssues() {
 async function viewMakers() {
   const [ms, cats, gs] = await Promise.all([api("GET", "/api/makers"), api("GET", "/api/categories"), api("GET", "/api/groups")]);
   const regroup = async () => { await loadMeta(); viewMakers(); };
-  // as wide as the page (like Makers); each group's pieces get a full-width line under its row
-  const grpTable = h("table", { style: "width:100%" }, h("tr", { style: "border-bottom:none" }, ["id", "name", "default", "outfits", ""].map(t => h("th", {}, t))),
-    h("tr", {}, h("th", {}), h("th", { colspan: "4", style: "padding-top:0" }, "pieces")),     // the full-width line under each group
-    gs.map(g => [h("tr", { style: "border-bottom:none" }, h("td", { class: "id" }, g.id),
-      h("td", { style: "min-width:22ch" }, h("input", { value: g.name, title: g.name, style: `width:${Math.min(42, Math.max(22, g.name.length + 3))}ch`,   // fit the name
-        oninput: e => { e.target.style.width = Math.min(42, Math.max(22, e.target.value.length + 3)) + "ch"; },
+  // one row per group: id, name, default, outfits, then the pieces wrapping in the widest column
+  const grpTable = h("table", { style: "width:100%" }, h("tr", {}, ["id", "name", "default", "outfits", "pieces", ""].map(t => h("th", {}, t))),
+    gs.map(g => h("tr", {}, h("td", { class: "id" }, g.id),
+      h("td", {}, h("input", { value: g.name, title: g.name, style: "width:16ch",
         onchange: async e => { await api("PATCH", "/api/groups/" + g.id, { name: e.target.value }); toast("renamed"); regroup(); } })),
       h("td", {}, (() => { const opts = g.members.filter(m => m.available).map(m => [m.id, m.id + " " + m.name]);
         const sel = select(opts, g.default_item || "", async e => {
           await api("PATCH", "/api/groups/" + g.id, { default_item: e.target.value || null }); toast("saved"); regroup(); }, "(no default)");
-        sel.style.width = Math.min(44, Math.max(18, ...opts.map(o => o[1].length)) + 4) + "ch"; return sel; })()),     // fit the longest choice
-      h("td", {}, g.outfits.length ? g.outfits.map((o, i) => [i ? ", " : "", h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id)]) : h("span", { class: "muted" }, "—")),
-      h("td", {}, h("button", { class: "sm danger", title: "Delete the group (its pieces stay)", onclick: async () => {
-        if (!confirm(`Delete group ${g.name}? Its pieces stay in the catalog.` + (g.outfits.length ? `\n\n${g.outfits.length} outfit slot(s) that say "any of ${g.name}" get ${g.pick ? g.pick + " instead" : "turned into gaps"}.` : ""))) return;
-        await api("DELETE", "/api/groups/" + g.id); toast("deleted " + g.id); regroup(); } }, "✕"))),
-      h("tr", {}, h("td", {}), h("td", { colspan: "4", style: "padding-top:0" },     // pieces get the full width of the table
-        h("div", { class: "chips" }, g.members.map(m => h("span", { class: "chip" + (m.available ? "" : " bad"), style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
+        sel.style.width = "16ch"; sel.title = sel.options[sel.selectedIndex]?.text || ""; return sel; })()),
+      h("td", { style: "min-width:19ch;max-width:19ch;white-space:normal;line-height:1.5" }, g.outfits.length ? g.outfits.map((o, i) => [i ? ", " : "", h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id)]) : h("span", { class: "muted" }, "—")),
+      h("td", { style: "width:100%" }, h("div", { class: "chips" }, g.members.map(m => h("span", { class: "chip" + (m.available ? "" : " bad"), style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
           h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(m.hero, "")),
           h("a", { class: "lk", onclick: () => { location.hash = "items:" + m.id; } }, m.id + " " + m.name + (m.available ? "" : " (gone)")),
           h("a", { class: "lk", title: "Take it out of the group", onclick: async () => { await api("DELETE", `/api/groups/${g.id}/members/${m.id}`); toast(`${m.id} left ${g.name}`); regroup(); } }, "✕"))),
         h("button", { class: "sm", onclick: async () => { const t = await pickTarget(["item"], `Add a piece to ${g.name}`); if (!t) return;
-          await api("POST", `/api/groups/${g.id}/members`, { item_id: t }); toast(`${t} added`); regroup(); } }, "+ piece"))))]));
+          await api("POST", `/api/groups/${g.id}/members`, { item_id: t }); toast(`${t} added`); regroup(); } }, "+ piece"))),
+      h("td", {}, h("button", { class: "sm danger", title: "Delete the group (its pieces stay)", onclick: async () => {
+        if (!confirm(`Delete group ${g.name}? Its pieces stay in the catalog.` + (g.outfits.length ? `\n\n${g.outfits.length} outfit slot(s) that say "any of ${g.name}" get ${g.pick ? g.pick + " instead" : "turned into gaps"}.` : ""))) return;
+        await api("DELETE", "/api/groups/" + g.id); toast("deleted " + g.id); regroup(); } }, "✕")))));
   const catTable = h("table", { style: "max-width:720px" }, h("tr", {}, ["category", "items", ""].map(t => h("th", {}, t))),
     [...cats].sort((a, b) => a.name.localeCompare(b.name)).map(cg => h("tr", {},
       h("td", {}, h("input", { value: cg.name, title: "Rename: type the new name and press Tab or Enter", onchange: async e => {
