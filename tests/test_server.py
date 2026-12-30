@@ -6,7 +6,7 @@ from tests.support import CatalogTest, S
 class ServerTest(CatalogTest):
     def setUp(self):
         super().setUp(); self.c.commit()
-        self.srv = S.ThreadingHTTPServer(("127.0.0.1", 0), S.H); self.port = self.srv.server_address[1]
+        self.srv = S.Server(("127.0.0.1", 0), S.H); self.port = self.srv.server_address[1]
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def tearDown(self):
@@ -38,6 +38,15 @@ class ServerTest(CatalogTest):
     def test_bad_bodies_get_400(self):
         self.assertEqual(self.req("POST", "/api/items", raw=b"{nope")[0], 400)
         self.assertEqual(self.req("POST", "/api/items", raw=b"[1,2]")[0], 400)
+
+    def test_dropped_connections_are_quiet_real_errors_are_not(self):
+        import contextlib, io
+        for exc, quiet in ((ConnectionResetError(54, "Connection reset by peer"), True), (BrokenPipeError(), True), (ValueError("boom"), False)):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try: raise exc
+                except Exception: self.srv.handle_error(None, ("127.0.0.1", 1))
+            self.assertEqual(err.getvalue() == "", quiet, type(exc).__name__)
 
     def test_domain_errors_are_400_and_server_survives(self):
         self.assertEqual(self.req("POST", "/api/photos/sync", {})[0], 400)          # no Photos library in tests

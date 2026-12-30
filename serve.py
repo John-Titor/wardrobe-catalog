@@ -665,6 +665,14 @@ class H(BaseHTTPRequestHandler):
     def do_PATCH(self): self.route("PATCH")
     def do_DELETE(self): self.route("DELETE")
 
+class Server(ThreadingHTTPServer):
+    """The app's HTTP server. Browsers routinely drop idle keep-alive connections (reload, tab switch); that isn't an
+    error, so it's ignored quietly instead of printing a traceback. Anything else is still reported."""
+    daemon_threads = True
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError, TimeoutError)): return
+        super().handle_error(request, client_address)
+
 def find_running(port):
     """Return URL of an already-running wardrobe server on/after `port`, else None."""
     import urllib.request
@@ -685,7 +693,7 @@ if __name__ == "__main__":
     except W.SchemaTooNew as e: sys.exit(str(e))
     srv = None
     for pt in range(PORT, PORT + 10):   # skip ports other apps already use
-        try: srv = ThreadingHTTPServer(("127.0.0.1", pt), H); break
+        try: srv = Server(("127.0.0.1", pt), H); break
         except OSError: continue
     if not srv: sys.exit(f"No free port in {PORT}-{PORT+9}; set WARDROBE_PORT")
     url = f"http://localhost:{srv.server_address[1]}/"; print(f"Wardrobe → {url}  (Ctrl-C or close this window to stop)")

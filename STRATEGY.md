@@ -158,7 +158,8 @@ Edits save on change (no Save button); deep links like `#items:W007`. The CLI an
 Terminal needs Full Disk Access to read the Photos library (thumbnails, sync); without it everything else still works.
 API is plain JSON under /api (see ROUTES in serve.py), so Claude can also use it while the app runs. The server answers only
 requests addressed to its own `localhost:<port>` / `127.0.0.1:<port>` (blocks DNS rebinding) and accepts writes only from that
-origin or from non-browser clients (no Origin header).
+origin or from non-browser clients (no Origin header). Browsers drop idle keep-alive connections all the time; `serve.Server` ignores those
+(connection reset / broken pipe) instead of printing tracebacks — any other error in the terminal is real.
 
 ## Sandbox
 `Wardrobe.command` runs the server under `sandbox-exec -f wardrobe.sb`: file writes are limited to the data folder and the
