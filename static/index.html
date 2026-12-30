@@ -1127,17 +1127,17 @@ async function viewIssues() {
 async function viewMakers() {
   const [ms, cats, gs] = await Promise.all([api("GET", "/api/makers"), api("GET", "/api/categories"), api("GET", "/api/groups")]);
   const regroup = async () => { await loadMeta(); viewMakers(); };
-  // one row per group: id, name, default, outfits, then the pieces wrapping in the widest column
+  // one row per group: id, name, default, outfits, then the pieces wrapping in the widest column; name/default grow with the window
   const grpTable = h("table", { style: "width:100%" }, h("tr", {}, ["id", "name", "default", "outfits", "pieces", ""].map(t => h("th", {}, t))),
     gs.map(g => h("tr", {}, h("td", { class: "id" }, g.id),
-      h("td", {}, h("input", { value: g.name, title: g.name, style: "width:16ch",
+      h("td", { style: "width:20%" }, h("input", { value: g.name, title: g.name, style: "width:100%;min-width:16ch",
         onchange: async e => { await api("PATCH", "/api/groups/" + g.id, { name: e.target.value }); toast("renamed"); regroup(); } })),
-      h("td", {}, (() => { const opts = g.members.filter(m => m.available).map(m => [m.id, m.id + " " + m.name]);
+      h("td", { style: "width:20%" }, (() => { const opts = g.members.filter(m => m.available).map(m => [m.id, m.id + " " + m.name]);
         const sel = select(opts, g.default_item || "", async e => {
           await api("PATCH", "/api/groups/" + g.id, { default_item: e.target.value || null }); toast("saved"); regroup(); }, "(no default)");
-        sel.style.width = "16ch"; sel.title = sel.options[sel.selectedIndex]?.text || ""; return sel; })()),
+        sel.style.cssText = "width:100%;min-width:16ch"; sel.title = sel.options[sel.selectedIndex]?.text || ""; return sel; })()),
       h("td", { style: "min-width:19ch;max-width:19ch;white-space:normal;line-height:1.5" }, g.outfits.length ? g.outfits.map((o, i) => [i ? ", " : "", h("a", { class: "lk", onclick: () => { location.hash = "outfits:" + o.id; } }, o.id)]) : h("span", { class: "muted" }, "—")),
-      h("td", { style: "width:100%" }, h("div", { class: "chips" }, g.members.map(m => h("span", { class: "chip" + (m.available ? "" : " bad"), style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
+      h("td", { style: "width:60%" }, h("div", { class: "chips" }, g.members.map(m => h("span", { class: "chip" + (m.available ? "" : " bad"), style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
           h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(m.hero, "")),
           h("a", { class: "lk", onclick: () => { location.hash = "items:" + m.id; } }, m.id + " " + m.name + (m.available ? "" : " (gone)")),
           h("a", { class: "lk", title: "Take it out of the group", onclick: async () => { await api("DELETE", `/api/groups/${g.id}/members/${m.id}`); toast(`${m.id} left ${g.name}`); regroup(); } }, "✕"))),
