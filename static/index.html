@@ -1129,7 +1129,9 @@ async function viewMakers() {
   const regroup = async () => { await loadMeta(); viewMakers(); };
   const grpTable = h("table", { style: "max-width:980px" }, h("tr", {}, ["id", "name", "pieces", "default", "outfits", ""].map(t => h("th", {}, t))),
     gs.map(g => h("tr", {}, h("td", { class: "id" }, g.id),
-      h("td", {}, h("input", { value: g.name, onchange: async e => { await api("PATCH", "/api/groups/" + g.id, { name: e.target.value }); toast("renamed"); regroup(); } })),
+      h("td", { style: "min-width:22ch" }, h("input", { value: g.name, title: g.name, style: `width:${Math.min(42, Math.max(22, g.name.length + 3))}ch`,   // fit the name
+        oninput: e => { e.target.style.width = Math.min(42, Math.max(22, e.target.value.length + 3)) + "ch"; },
+        onchange: async e => { await api("PATCH", "/api/groups/" + g.id, { name: e.target.value }); toast("renamed"); regroup(); } })),
       h("td", {}, h("div", { class: "chips" }, g.members.map(m => h("span", { class: "chip" + (m.available ? "" : " bad"), style: "display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 1px" },
           h("span", { style: "width:18px;height:24px;display:inline-block;border-radius:3px;overflow:hidden" }, img(m.hero, "")),
           h("a", { class: "lk", onclick: () => { location.hash = "items:" + m.id; } }, m.id + " " + m.name + (m.available ? "" : " (gone)")),
